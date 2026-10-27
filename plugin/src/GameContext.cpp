@@ -356,6 +356,9 @@ namespace fnvai
 		const bool isCreature = base->typeID == kFormType_TESCreature;
 		if (!isNpc && !isCreature)
 			return nullptr;
+		// The dead don't talk: a corpse under the crosshair must not become the one who answers.
+		if (ref != PlayerCharacter::GetSingleton() && EvaluateOn(g_getDead, ref))
+			return nullptr;
 
 		auto* actor = static_cast<Actor*>(ref);  // NPC and creature references are Actors
 		json wearing = json::array();
