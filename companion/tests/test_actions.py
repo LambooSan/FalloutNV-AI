@@ -44,11 +44,13 @@ def test_parse_sale_checks_the_item_and_fills_in_the_price():
 
 def test_only_sensible_actions_are_offered():
     assert available_actions({}, merchant=False, following=False) == [
-        "none", "follow", "attack", "give_caps", "take_caps"]
+        "none", "follow", "stay", "attack", "give_caps", "take_caps"]
     assert "trade" in available_actions({}, merchant=True, following=False)
     assert {"sell", "give_item"} <= set(available_actions({}, False, False, [DYNAMITE]))
     following = available_actions({}, merchant=False, following=True)
-    assert "stop" in following and "follow" not in following
+    assert {"stop", "stay"} <= set(following) and "follow" not in following
+    staying = available_actions({}, merchant=False, following=False, staying=True)
+    assert {"stop", "follow"} <= set(staying) and "stay" not in staying
     in_a_fight = available_actions({"fighting_player": True}, False, False, fight=True)
     assert "make_peace" in in_a_fight and "attack" not in in_a_fight
     assert "make_peace" not in available_actions({}, False, False)
@@ -67,12 +69,13 @@ class FakePicker:
         return self.choices.pop(0)
 
 
-async def test_following_state_changes_what_is_offered_next():
-    picker = FakePicker([Choice("follow")], [Choice("stop")])
+async def test_following_and_staying_state():
+    picker = FakePicker([Choice("follow")], [Choice("stay")], [Choice("stop")])
     actions = Actions(picker)
     sunny = {"ref_id": 7, "name": "Санни"}
     assert await actions.decide(sunny, False, [], "Курьер", ["Курьер: Пойдём?", "Санни: Пошли."]) == [Choice("follow")]
-    assert 7 in actions.following
-    await actions.decide(sunny, False, [], "Курьер", ["Курьер: Жди тут.", "Санни: Ладно, жду."])
-    assert "stop" in picker.offered[1] and "follow" not in picker.offered[1]
-    assert 7 not in actions.following
+    assert actions.state(7) == "following"
+    await actions.decide(sunny, False, [], "Курьер", ["Курьер: Присядь тут.", "Санни: Ладно, присяду."])
+    assert "follow" not in picker.offered[1] and actions.state(7) == "staying"
+    await actions.decide(sunny, False, [], "Курьер", ["Курьер: Иди по делам.", "Санни: Пока."])
+    assert "stay" not in picker.offered[2] and actions.state(7) is None

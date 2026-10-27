@@ -185,6 +185,9 @@ namespace
 	// The companion only names an action from this fixed list (plus a number); the script lines
 	// themselves live here, so a model can never run arbitrary console commands.
 	constexpr const char* kFollowPlayerPackage = "00119230";  // DefaultFollowPlayerClose, FalloutNV.esm
+	// DefaultSandboxCurrentLocation256NoSleepNoWander: stay within ~3.7 m of where they stand, sitting
+	// on a nearby chair or stool, leaning, idling; no wandering off, no sleeping.
+	constexpr const char* kStayHerePackage = "00129114";
 	constexpr UInt32 kCaps = 0x0000000F;
 	constexpr int kMaxCaps = 5000;      // per action: a model can't drain or flood the player's wallet
 	constexpr int kMaxItemCount = 20;   // per action
@@ -258,6 +261,11 @@ namespace
 		if (action == "follow")
 		{
 			return ReportAction(message, Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc));
+		}
+		else if (action == "stay")
+		{
+			Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
+			return ReportAction(message, Run("EvaluatePackage", npc));
 		}
 		else if (action == "stop")
 		{

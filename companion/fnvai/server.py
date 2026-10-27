@@ -206,6 +206,8 @@ class GameSession:
                 await self.notice("nobody")
             return
         npc, player = scene.target, message.get("player")
+        if self._actions is not None and self._actions.state(npc["ref_id"]):
+            npc = {**npc, "with_player": self._actions.state(npc["ref_id"])}
         self._partner = (npc["ref_id"], time.monotonic())
         self._player_name = (player or {}).get("name") or self._player_name
         quests = parse_quest_states(message.get("quests"))

@@ -24,8 +24,10 @@ log = logging.getLogger(__name__)
 DESCRIPTIONS = {
     "none": "Do nothing special; just keep talking or go about your business.",
     "follow": "Start following {player}: you just agreed to come along, escort or join them.",
-    "stop": "Stop following {player}: you agreed to wait or stay behind, or you are leaving them. "
-            "Also ends a fight.",
+    "stay": "Stay put right here: you agreed to wait for {player} here, or to sit down / take a seat "
+            "(you'll sit if there's a seat nearby). Not for leaving.",
+    "stop": "Go back to your own business and routine: you stop following or waiting for {player}, "
+            "or you are leaving them.",
     "attack": "Attack {player}. Only if you feel seriously threatened, are hostile, or were provoked past your limit.",
     "trade": "Open the trading screen with {player}: they asked to see your wares and you are willing.",
     "sell": "Hand {player} an item for caps: a deal was agreed and you are handing it over now. "
@@ -75,9 +77,16 @@ NOTHING = Choice()
 
 
 def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Good] | None = None,
-                      fight: bool = False) -> list[str]:
-    """`fight`: the NPC or someone around is fighting the player right now."""
-    actions = ["none", "stop" if following else "follow"]
+                      fight: bool = False, staying: bool = False) -> list[str]:
+    """`fight`: the NPC or someone around is fighting the player right now. `following` / `staying`:
+    the NPC is travelling with the player / waiting where the player left them."""
+    actions = ["none"]
+    if not following:
+        actions.append("follow")
+    if not staying:
+        actions.append("stay")
+    if following or staying:
+        actions.append("stop")
     if fight:
         actions.append("make_peace")
     if not (npc.get("fighting_player") or npc.get("in_combat")):
@@ -180,19 +189,30 @@ class Actions:
     def __init__(self, picker: ActionPicker):
         self._picker = picker
         self.following: set[int] = set()
+        self.staying: set[int] = set()
 
     def forget_all(self) -> None:
         self.following.clear()
+        self.staying.clear()
+
+    def state(self, ref: int) -> str | None:
+        """"following" / "staying" / None, for telling the NPC what they are doing."""
+        return "following" if ref in self.following else "staying" if ref in self.staying else None
 
     async def decide(self, npc: dict, merchant: bool, goods: list[Good], player_name: str,
                      conversation: list[str], fight: bool = False) -> list[Choice]:
         ref = npc["ref_id"]
-        actions = available_actions(npc, merchant, ref in self.following, goods, fight)
+        actions = available_actions(npc, merchant, ref in self.following, goods, fight, ref in self.staying)
         log.info("%s may: %s", npc.get("name"), ", ".join(actions))
         choices = await self._picker.pick(npc, player_name, conversation, actions, goods)
         for choice in choices:
             if choice.action == "follow":
                 self.following.add(ref)
+                self.staying.discard(ref)
+            elif choice.action == "stay":
+                self.staying.add(ref)
+                self.following.discard(ref)
             elif choice.action in ("stop", "attack"):
                 self.following.discard(ref)
+                self.staying.discard(ref)
         return choices

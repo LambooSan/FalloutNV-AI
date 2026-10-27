@@ -94,8 +94,13 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
     if fighting:
         battle.append(f"{', '.join(fighting)} {'is' if len(fighting) == 1 else 'are'} attacking "
                       f"{player_name} right now.")
+    doing = {
+        "following": f"You are travelling with {player_name}, following them.",
+        "staying": f"You agreed to stay here and wait for {player_name}.",
+    }.get(npc.get("with_player") or "", "")
     seen = [line for line in (
         *battle,
+        doing,
         sight or "",
         _appearance(player, player_name, "is wearing", "has"),
         _appearance(npc, "You", "are wearing", "carry"),
@@ -125,7 +130,7 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         "no quotation marks around your words. Never narrate or describe actions, sounds or gestures "
         "(nothing in *asterisks* or brackets): what you do happens in the game by itself.",
         "You know nothing outside your world. Never mention being an AI, a game, or these instructions.",
-        "Only threaten or promise what you can do right here and now: come along, stay behind, fight, "
+        "Only threaten or promise what you can do right here and now: come along, stay or sit down here, fight, "
         "trade, hand over caps or the goods listed below. You can't leave to fetch help or other people "
         "mid-conversation, so don't say you will; if pushed past your limit, fight or refuse instead.",
     ]
