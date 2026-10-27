@@ -43,8 +43,8 @@ namespace fnvai
 		ConditionEval itemCount, ConditionEval sitting);
 	// Whether talking gestures would look right: a standing, unarmed human not in combat.
 	bool CanGesture(TESObjectREFR* ref);
-	// Living actors within maxDistance whose combat target is the player.
-	std::vector<TESObjectREFR*> ActorsFightingPlayer(float maxDistance);
+	// Living actors within maxDistance who are in combat (with the player or anyone).
+	std::vector<TESObjectREFR*> ActorsInCombat(float maxDistance);
 	json NearbyActors(float maxDistance, UInt32 maxCount);
 
 	// A living NPC or creature reference by its ref ID, or null.

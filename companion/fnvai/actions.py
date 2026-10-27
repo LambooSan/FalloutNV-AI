@@ -77,7 +77,7 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
     actions = ["none", "stop" if following else "follow"]
     if fight:
         actions.append("make_peace")
-    if not npc.get("fighting_player"):
+    if not (npc.get("fighting_player") or npc.get("in_combat")):
         actions.append("attack")
     if merchant:
         actions.append("trade")
@@ -185,6 +185,7 @@ class Actions:
                      conversation: list[str], fight: bool = False) -> list[Choice]:
         ref = npc["ref_id"]
         actions = available_actions(npc, merchant, ref in self.following, goods, fight)
+        log.info("%s may: %s", npc.get("name"), ", ".join(actions))
         choices = await self._picker.pick(npc, player_name, conversation, actions, goods)
         for choice in choices:
             if choice.action == "follow":

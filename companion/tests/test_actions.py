@@ -52,6 +52,9 @@ def test_only_sensible_actions_are_offered():
     in_a_fight = available_actions({"fighting_player": True}, False, False, fight=True)
     assert "make_peace" in in_a_fight and "attack" not in in_a_fight
     assert "make_peace" not in available_actions({}, False, False)
+    # In combat, but the game didn't report the player as the target: still no fresh attack
+    combat_only = available_actions({"in_combat": True}, False, False, fight=True)
+    assert "make_peace" in combat_only and "attack" not in combat_only
 
 
 class FakePicker:

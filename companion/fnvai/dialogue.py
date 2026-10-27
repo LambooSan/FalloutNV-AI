@@ -107,7 +107,7 @@ class Dialogue:
                 audience: list[dict], sight: str | None) -> str:
         others = [a.get("name") or "?" for a in audience if a["ref_id"] != npc["ref_id"]]
         fighting = [a.get("name") or "?" for a in audience
-                    if a["ref_id"] != npc["ref_id"] and a.get("fighting_player")]
+                    if a["ref_id"] != npc["ref_id"] and (a.get("fighting_player") or a.get("in_combat"))]
         return build_system_prompt(npc, player, language, self.context_for(npc, language, quests), others, sight,
                                    fighting)
 

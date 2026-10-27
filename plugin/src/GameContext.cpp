@@ -313,12 +313,14 @@ namespace fnvai
 		}
 	}
 
-	std::vector<TESObjectREFR*> ActorsFightingPlayer(float maxDistance)
+	std::vector<TESObjectREFR*> ActorsInCombat(float maxDistance)
 	{
+		// Not filtered by combat target: GetCombatTarget doesn't always name the player even when
+		// they are the one being shot at, and a truce should calm the whole scene anyway.
 		std::vector<TESObjectREFR*> fighting;
 		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance))
 		{
-			if (FightsPlayer(ref))
+			if (EvaluateOn(g_isInCombat, ref))
 				fighting.push_back(ref);
 		}
 		return fighting;

@@ -240,7 +240,7 @@ namespace
 		{
 			// Everyone around who is fighting the player stands down, not just the speaker, and the
 			// alarm about the player is cleared so the town doesn't pick the fight up again.
-			std::vector<TESObjectREFR*> fighting = fnvai::ActorsFightingPlayer(g_scanRadius);
+			std::vector<TESObjectREFR*> fighting = fnvai::ActorsInCombat(g_scanRadius);
 			if (std::find(fighting.begin(), fighting.end(), npc) == fighting.end())
 				fighting.push_back(npc);
 			for (TESObjectREFR* actor : fighting)

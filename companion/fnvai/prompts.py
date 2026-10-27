@@ -86,9 +86,9 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
     if context.speech:
         lines += ["", "## How you talk", context.speech]
     battle = []
-    if npc.get("fighting_player"):
-        battle.append(f"You are fighting {player_name} right now: you are attacking them and they may "
-                      "shoot back. Your words should reflect that.")
+    if npc.get("fighting_player") or npc.get("in_combat"):
+        battle.append(f"You are in a fight right now (most likely with {player_name}): you are attacking "
+                      "and may get shot back. Your words should reflect that.")
     if fighting:
         battle.append(f"{', '.join(fighting)} {'is' if len(fighting) == 1 else 'are'} attacking "
                       f"{player_name} right now.")

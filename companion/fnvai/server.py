@@ -212,7 +212,14 @@ class GameSession:
             log.exception("dialogue failed")
             await self.send({"type": "error", "request_id": message.get("request_id"), "text": str(error)})
             return
-        fight = any(a.get("fighting_player") for a in scene.audience + (message.get("nearby") or []))
+        # A fight is on if anyone around is in combat. "fighting_player" (their combat target is the player)
+        # is more precise but the game doesn't always report it, so plain combat counts too.
+        around = [npc] + (message.get("nearby") or [])
+        fighters = [a for a in around if a.get("fighting_player") or a.get("in_combat")]
+        fight = bool(fighters)
+        if fight:
+            log.info("fight on: %s", ", ".join(
+                f"{a.get('name')}{' (targets player)' if a.get('fighting_player') else ''}" for a in fighters))
         acting = asyncio.create_task(self._act(npc, player, fight))  # decided while the reply is voiced
         await self._deliver(message, npc, answer)
         await acting
