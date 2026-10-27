@@ -144,6 +144,29 @@ async def test_what_npcs_see_reaches_the_prompt():
         server.cancel()
 
 
+async def test_barter_in_the_game_menu_is_remembered_by_the_merchant():
+    config = Config()
+    config.server.port = _free_port()
+    model = PromptRecorder()
+    dialogue = Dialogue(model, history_turns=4)
+    server = asyncio.create_task(serve(config, dialogue))
+    try:
+        reader, writer = await _connect(config.server.port)
+        chet = {"ref_id": 0x104C79, "name": "Чет"}
+        for message in ({"type": "hello", "protocol": 1},
+                        {"type": "player_say", "request_id": 1, "text": "Мир? Я у тебя что-нибудь куплю.",
+                         "npc": chet, "player": {"name": "Курьер"}},
+                        {"type": "barter_done", "ref_id": 0x104C79, "caps_change": -120}):
+            writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        await asyncio.wait_for(reader.readline(), timeout=5)  # npc_say
+        assert dialogue.recent_lines(chet)[-1] == "[Курьер bought goods from you for 120 caps.]"
+        writer.close()
+    finally:
+        server.cancel()
+
+
 async def test_player_say_round_trip():
     config = Config()
     config.server.port = _free_port()

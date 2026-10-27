@@ -69,6 +69,7 @@ class GameSession:
         # ref -> [(Choice, player name)] in the order sent; the plugin reports each one back in order
         self._pending_actions: dict[int, list[tuple]] = {}
         self._partner: tuple[int, float] | None = None  # (ref, time) of the last NPC the player talked to
+        self._player_name = "Courier"
         self._writer = writer
         self._write_lock = asyncio.Lock()
         self._push_to_talk: dict | None = None  # the ptt_start message while the key is held
@@ -97,6 +98,8 @@ class GameSession:
             await self._on_ptt_stop()
         elif kind == "action_result":
             await self._on_action_result(message)
+        elif kind == "barter_done":
+            self._on_barter_done(message)
         else:
             log.warning("unknown message type: %r", kind)
 
@@ -204,6 +207,7 @@ class GameSession:
             return
         npc, player = scene.target, message.get("player")
         self._partner = (npc["ref_id"], time.monotonic())
+        self._player_name = (player or {}).get("name") or self._player_name
         quests = parse_quest_states(message.get("quests"))
         log.info("player -> %s: %s (heard by %s)", npc.get("name"), text,
                  ", ".join(a.get("name") or "?" for a in scene.audience[1:]) or "nobody else")
@@ -280,6 +284,22 @@ class GameSession:
             template = _DEAL_FAILED.get(reason)
         if template:
             self._dialogue.note(ref, template.format(**values))
+
+    def _on_barter_done(self, message: dict) -> None:
+        """The game's barter menu closed: tell the merchant what the player bought or sold there."""
+        ref = message.get("ref_id") or (self._partner[0] if self._partner else 0)
+        if not ref:
+            return
+        change = int(message.get("caps_change") or 0)
+        player = self._player_name
+        if change < 0:
+            note = f"{player} bought goods from you for {-change} caps."
+        elif change > 0:
+            note = f"{player} sold you goods for {change} caps."
+        else:
+            note = f"{player} looked through your wares but no caps changed hands."
+        log.info("barter with %s: %s", ref, note)
+        self._dialogue.note(ref, note)
 
     async def _deliver(self, message: dict, npc: dict, text: str) -> None:
         """Subtitles now, voice as it gets synthesized."""

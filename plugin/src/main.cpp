@@ -152,6 +152,35 @@ namespace
 		QueueUIMessage(line.c_str(), 0, nullptr, nullptr, 6.0f, false);
 	}
 
+	// --- Barter watcher -----------------------------------------------------------------------
+	// Trades happen in the game's own barter menu, which the companion can't see. When it closes,
+	// report the merchant and how the player's caps changed, so the NPC remembers the purchase.
+	UInt32 g_barterMerchant = 0;  // set when our "trade" action opens the menu
+	bool g_barterOpen = false;
+	UInt32 g_barterWith = 0;
+	int g_capsBeforeBarter = 0;
+
+	void PollBarter()
+	{
+		const bool open = InterfaceManager::IsMenuVisible(kMenuType_Barter);
+		if (open == g_barterOpen)
+			return;
+		g_barterOpen = open;
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (open)
+		{
+			// Opened by our action, or through the game's own dialogue with whoever is in front of us.
+			TESObjectREFR* facing = InterfaceManager::GetSingleton()->crosshairRef;
+			g_barterWith = g_barterMerchant ? g_barterMerchant : (facing ? facing->refID : 0);
+			g_barterMerchant = 0;
+			g_capsBeforeBarter = fnvai::ItemCount(player, 0x0000000F);
+			return;
+		}
+		const int change = fnvai::ItemCount(player, 0x0000000F) - g_capsBeforeBarter;
+		_MESSAGE("barter with %08X closed, player caps %+d", g_barterWith, change);
+		g_bridge.Send({{"type", "barter_done"}, {"ref_id", g_barterWith}, {"caps_change", change}});
+	}
+
 	// --- NPC actions --------------------------------------------------------------------------
 	// The companion only names an action from this fixed list (plus a number); the script lines
 	// themselves live here, so a model can never run arbitrary console commands.
@@ -255,6 +284,7 @@ namespace
 		}
 		else if (action == "trade")
 		{
+			g_barterMerchant = npc->refID;  // so the barter watcher knows who the player traded with
 			return ReportAction(message, Run("ShowBarterMenu", npc));
 		}
 		else if (action == "give_caps")
@@ -438,6 +468,7 @@ namespace
 			PollPushToTalk();
 			ProcessIncoming();
 			UpdateSpeaking();
+			PollBarter();
 			break;
 		case NVSEMessagingInterface::kMessage_ExitGame:
 			g_bridge.Stop();
