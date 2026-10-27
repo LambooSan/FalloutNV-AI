@@ -15,6 +15,7 @@
 #include "ParamInfos.h"
 #include "PluginAPI.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <iterator>
 #include <unordered_map>
@@ -191,7 +192,9 @@ namespace
 		return Run(line, PlayerCharacter::GetSingleton());
 	}
 
-	void ReportAction(const fnvai::json& message, bool ok, const char* reason = "")
+	// Every action the companion sent gets exactly one result, in order, so it can tell the NPC
+	// what actually happened.
+	bool ReportAction(const fnvai::json& message, bool ok, const char* reason = "")
 	{
 		g_bridge.Send({
 			{"type", "action_result"},
@@ -200,16 +203,17 @@ namespace
 			{"ok", ok},
 			{"reason", reason},
 		});
+		return ok;
 	}
 
-	void RunAction(const fnvai::json& message)
+	bool RunAction(const fnvai::json& message)
 	{
 		const std::string action = message.value("action", "");
 		TESObjectREFR* npc = fnvai::LivingActor(message.value("ref_id", 0u));
 		if (!npc)
 		{
 			_WARNING("action %s: %08X is not a living actor", action.c_str(), message.value("ref_id", 0u));
-			return;
+			return ReportAction(message, false, "npc_gone");
 		}
 		TESObjectREFR* player = PlayerCharacter::GetSingleton();
 		const int amount = (std::max)(0, (std::min)(message.value("amount", 0), kMaxCaps));
@@ -224,36 +228,49 @@ namespace
 
 		if (action == "follow")
 		{
-			Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc);
+			return ReportAction(message, Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc));
 		}
 		else if (action == "stop")
 		{
 			Run("StopCombat", npc);
 			Run("RemoveScriptPackage", npc);
-			Run("EvaluatePackage", npc);
+			return ReportAction(message, Run("EvaluatePackage", npc));
+		}
+		else if (action == "make_peace")
+		{
+			// Everyone around who is fighting the player stands down, not just the speaker, and the
+			// alarm about the player is cleared so the town doesn't pick the fight up again.
+			std::vector<TESObjectREFR*> fighting = fnvai::ActorsFightingPlayer(g_scanRadius);
+			if (std::find(fighting.begin(), fighting.end(), npc) == fighting.end())
+				fighting.push_back(npc);
+			for (TESObjectREFR* actor : fighting)
+				Run("StopCombat", actor);
+			Run("StopCombatAlarmOnActor", player);
+			_MESSAGE("make_peace: %u actors stood down", static_cast<UInt32>(fighting.size()));
+			return ReportAction(message, true);
 		}
 		else if (action == "attack")
 		{
-			Run("StartCombat player", npc);
+			return ReportAction(message, Run("StartCombat player", npc));
 		}
 		else if (action == "trade")
 		{
-			Run("ShowBarterMenu", npc);
+			return ReportAction(message, Run("ShowBarterMenu", npc));
 		}
 		else if (action == "give_caps")
 		{
 			const int given = (std::min)(amount, fnvai::ItemCount(npc, kCaps));
 			if (given <= 0)
 				return ReportAction(message, false, "npc_has_no_caps");
-			ReportAction(message, MoveCaps(npc, player, given));
+			return ReportAction(message, MoveCaps(npc, player, given));
 		}
 		else if (action == "take_caps")
 		{
 			if (amount <= 0)
-				return;
+				return ReportAction(message, false, "failed");
 			if (fnvai::ItemCount(player, kCaps) < amount)
 				return ReportAction(message, false, "player_lacks_caps");
-			ReportAction(message, MoveCaps(player, npc, amount));
+			return ReportAction(message, MoveCaps(player, npc, amount));
 		}
 		else if (action == "sell")
 		{
@@ -261,15 +278,29 @@ namespace
 				return ReportAction(message, false, "player_lacks_caps");
 			if (amount > 0 && !MoveCaps(player, npc, amount))
 				return ReportAction(message, false, "failed");
-			ReportAction(message, HandOver(npc, item, count));
+			return ReportAction(message, HandOver(npc, item, count));
 		}
 		else if (action == "give_item")
 		{
-			ReportAction(message, HandOver(npc, item, count));
+			return ReportAction(message, HandOver(npc, item, count));
 		}
-		else
+		_WARNING("unknown action '%s'", action.c_str());
+		return ReportAction(message, false, "unknown_action");
+	}
+
+	// {"type": "npc_actions", "ref_id": .., "actions": [{action, item, count, amount}, ...]}: run in
+	// order and stop at the first that fails (no truce if the payoff didn't go through).
+	void RunActions(const fnvai::json& message)
+	{
+		bool ok = true;
+		for (const fnvai::json& step : message.value("actions", fnvai::json::array()))
 		{
-			_WARNING("unknown action '%s'", action.c_str());
+			fnvai::json action = step;
+			action["ref_id"] = message.value("ref_id", 0u);
+			if (ok)
+				ok = RunAction(action);
+			else
+				ReportAction(action, false, "skipped");
 		}
 	}
 
@@ -359,9 +390,9 @@ namespace
 				const std::string text = fnvai::FromUtf8("> " + message.value("text", ""));
 				Console_Print("%s", text.c_str());
 			}
-			else if (type == "npc_action")
+			else if (type == "npc_actions")
 			{
-				RunAction(message);
+				RunActions(message);
 			}
 			else if (type == "npc_speech")
 			{

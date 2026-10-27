@@ -66,7 +66,8 @@ def _section(title: str, lines: list[str]) -> list[str]:
 
 def build_system_prompt(npc: dict, player: dict | None, language: str,
                         context: NpcContext | None = None, others: list[str] | None = None,
-                        sight: str | None = None) -> str:
+                        sight: str | None = None, fighting: list[str] | None = None) -> str:
+    """`fighting`: others within earshot who are attacking the player right now."""
     context = context or NpcContext()
     name = npc.get("name") or "a stranger"
     player_name = (player or {}).get("name") or "the Courier"
@@ -84,7 +85,15 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
     lines += _section("What you are part of", context.faction_lines)
     if context.speech:
         lines += ["", "## How you talk", context.speech]
+    battle = []
+    if npc.get("fighting_player"):
+        battle.append(f"You are fighting {player_name} right now: you are attacking them and they may "
+                      "shoot back. Your words should reflect that.")
+    if fighting:
+        battle.append(f"{', '.join(fighting)} {'is' if len(fighting) == 1 else 'are'} attacking "
+                      f"{player_name} right now.")
     seen = [line for line in (
+        *battle,
         sight or "",
         _appearance(player, player_name, "is wearing", "has"),
         _appearance(npc, "You", "are wearing", "carry"),

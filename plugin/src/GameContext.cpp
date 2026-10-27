@@ -279,28 +279,54 @@ namespace fnvai
 		return static_cast<int>(result);
 	}
 
+	namespace
+	{
+		// Living actors in the high-process bucket within maxDistance of the player, with distances.
+		std::vector<std::pair<float, TESObjectREFR*>> ActorsNearPlayer(float maxDistance)
+		{
+			std::vector<std::pair<float, TESObjectREFR*>> found;
+			PlayerCharacter* player = PlayerCharacter::GetSingleton();
+			if (!player)
+				return found;
+			const auto& objects = g_processLists->objects;
+			const UInt32 end = (std::min<UInt32>)(g_processLists->endOffsets[0], objects.firstFreeEntry);
+			for (UInt32 i = g_processLists->beginOffsets[0]; i < end; ++i)
+			{
+				TESObjectREFR* ref = objects.data[i];
+				if (!ref || ref == player)
+					continue;
+				if (ref->typeID != kFormType_Character && ref->typeID != kFormType_Creature)
+					continue;
+				if (EvaluateOn(g_getDead, ref))
+					continue;
+				const float distance = GetDistance3D(player, ref);
+				if (distance <= maxDistance)
+					found.emplace_back(distance, ref);
+			}
+			return found;
+		}
+
+		bool FightsPlayer(TESObjectREFR* ref)
+		{
+			return EvaluateOn(g_isInCombat, ref)
+				&& static_cast<Actor*>(ref)->GetCombatTarget() == PlayerCharacter::GetSingleton();
+		}
+	}
+
+	std::vector<TESObjectREFR*> ActorsFightingPlayer(float maxDistance)
+	{
+		std::vector<TESObjectREFR*> fighting;
+		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance))
+		{
+			if (FightsPlayer(ref))
+				fighting.push_back(ref);
+		}
+		return fighting;
+	}
+
 	json NearbyActors(float maxDistance, UInt32 maxCount)
 	{
-		PlayerCharacter* player = PlayerCharacter::GetSingleton();
-		if (!player)
-			return json::array();
-
-		std::vector<std::pair<float, TESObjectREFR*>> found;
-		const auto& objects = g_processLists->objects;
-		const UInt32 end = (std::min<UInt32>)(g_processLists->endOffsets[0], objects.firstFreeEntry);
-		for (UInt32 i = g_processLists->beginOffsets[0]; i < end; ++i)
-		{
-			TESObjectREFR* ref = objects.data[i];
-			if (!ref || ref == player)
-				continue;
-			if (ref->typeID != kFormType_Character && ref->typeID != kFormType_Creature)
-				continue;
-			if (EvaluateOn(g_getDead, ref))
-				continue;
-			const float distance = GetDistance3D(player, ref);
-			if (distance <= maxDistance)
-				found.emplace_back(distance, ref);
-		}
+		auto found = ActorsNearPlayer(maxDistance);
 		std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		if (found.size() > maxCount)
 			found.resize(maxCount);
@@ -312,8 +338,7 @@ namespace fnvai
 			if (actor.is_null())
 				continue;
 			actor["distance"] = static_cast<int>(distance);
-			actor["sees_player"] = EvaluateOn(g_getLineOfSight, ref, player);
-			actor["in_combat"] = EvaluateOn(g_isInCombat, ref);
+			actor["sees_player"] = EvaluateOn(g_getLineOfSight, ref, PlayerCharacter::GetSingleton());
 			actors.push_back(std::move(actor));
 		}
 		return actors;
@@ -349,6 +374,8 @@ namespace fnvai
 			{"weapon", weapon ? NameOf(reinterpret_cast<TESForm*>(weapon)) : std::string()},
 			{"weapon_out", actor->IsWeaponOut()},
 			{"caps", ItemCount(ref, 0x0000000F)},
+			{"in_combat", EvaluateOn(g_isInCombat, ref)},
+			{"fighting_player", FightsPlayer(ref)},
 			{"base_id", base->refID},
 			{"base_key", FormKey(base)},
 			{"name", NameOf(base)},

@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <string>
+#include <vector>
 
 class TESObjectREFR;
 
@@ -42,6 +43,8 @@ namespace fnvai
 		ConditionEval itemCount, ConditionEval sitting);
 	// Whether talking gestures would look right: a standing, unarmed human not in combat.
 	bool CanGesture(TESObjectREFR* ref);
+	// Living actors within maxDistance whose combat target is the player.
+	std::vector<TESObjectREFR*> ActorsFightingPlayer(float maxDistance);
 	json NearbyActors(float maxDistance, UInt32 maxCount);
 
 	// A living NPC or creature reference by its ref ID, or null.

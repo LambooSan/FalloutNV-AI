@@ -106,7 +106,10 @@ class Dialogue:
     def _system(self, npc: dict, player: dict | None, language: str, quests: QuestStates | None,
                 audience: list[dict], sight: str | None) -> str:
         others = [a.get("name") or "?" for a in audience if a["ref_id"] != npc["ref_id"]]
-        return build_system_prompt(npc, player, language, self.context_for(npc, language, quests), others, sight)
+        fighting = [a.get("name") or "?" for a in audience
+                    if a["ref_id"] != npc["ref_id"] and a.get("fighting_player")]
+        return build_system_prompt(npc, player, language, self.context_for(npc, language, quests), others, sight,
+                                   fighting)
 
     async def reply(self, npc: dict, player: dict | None, text: str, language: str,
                     quests: QuestStates | None = None, audience: list[dict] | None = None,

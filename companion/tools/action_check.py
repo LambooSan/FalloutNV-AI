@@ -18,8 +18,15 @@ from fnvai.lore import Good  # noqa: E402
 
 DYNAMITE = Good("WeapNVDynamite", {"mod": "falloutnv.esm", "id": 0x0BA0F3}, "Динамит", 25, 10)
 
-# (npc, merchant, following, goods, conversation, expected action, expected (count, amount) or None)
+# (npc, merchant, following, goods, conversation, expected action(s), expected (count, amount) or None)
+# A tuple of actions means that exact sequence; the numbers check the first action.
 CASES = [
+    # From the game: the town is shooting at the player, who pays Trudy off.
+    ("Труди", True, False, [], ["Курьер: Две с половиной тысячи крышек, и вы перестаёте в меня стрелять.",
+                                 "Труди: Сделка, вот держи. И постарайся больше не пугать моих соседей."],
+     ("take_caps", "make_peace"), (0, 2500)),
+    ("Труди", True, False, [], ["Курьер: Хватит стрелять, давай поговорим!",
+                                 "Труди: Поговорим, когда ты перестанешь крушить наш город!"], "none", None),
     ("Санни Смайлс", False, False, [], ["Курьер: Санни, пойдёшь со мной в Примм?",
                                          "Санни Смайлс: Конечно, только винтовку возьму. Пошли!"], "follow", None),
     ("Санни Смайлс", False, False, [], ["Курьер: Может, когда-нибудь сходим вместе на охоту?",
@@ -56,14 +63,20 @@ async def main() -> int:
     picker = ActionPicker(load_config(Path(__file__).resolve().parents[1] / "config.yaml").llm)
     wrong = 0
     for name, merchant, following, goods, conversation, expected, numbers in CASES:
-        actions = available_actions({}, merchant, following, goods)
+        fight = isinstance(expected, tuple) and "make_peace" in expected or "стрелять" in conversation[0]
+        npc = {"name": name, "fighting_player": fight}
+        actions = available_actions(npc, merchant, following, goods, fight)
         started = time.perf_counter()
-        choice = await picker.pick({"name": name}, "Курьер", conversation, actions, goods)
-        ok = choice.action == expected and (numbers is None or (
-            (numbers[0] == 0 or choice.count == numbers[0]) and (numbers[1] == 0 or choice.amount == numbers[1])))
+        choices = await picker.pick(npc, "Курьер", conversation, actions, goods)
+        got = tuple(c.action for c in choices) or ("none",)
+        want = expected if isinstance(expected, tuple) else (expected,)
+        first = choices[0] if choices else None
+        ok = got == want and (numbers is None or first is None or (
+            (numbers[0] == 0 or first.count == numbers[0]) and (numbers[1] == 0 or first.amount == numbers[1])))
         wrong += not ok
-        print(f"{'OK ' if ok else 'BAD'} {time.perf_counter() - started:4.1f}s {name}: {choice.describe()}"
-              f"  (expected {expected}{f' {numbers}' if numbers else ''})  | {conversation[-1]}")
+        shown = ", then ".join(c.describe() for c in choices) or "none"
+        print(f"{'OK ' if ok else 'BAD'} {time.perf_counter() - started:4.1f}s {name}: {shown}"
+              f"  (expected {' + '.join(want)}{f' {numbers}' if numbers else ''})  | {conversation[-1]}")
     print(f"{len(CASES) - wrong}/{len(CASES)} right")
     return 1 if wrong else 0
 

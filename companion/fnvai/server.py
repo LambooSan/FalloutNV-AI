@@ -42,10 +42,12 @@ _DEAL_DONE = {
     "give_item": "{player} received {item} x{count} from you.",
     "give_caps": "You handed {player} {amount} caps.",
     "take_caps": "{player} paid you {amount} caps.",
+    "make_peace": "The fight is over: you and everyone around stopped attacking {player}.",
 }
 _DEAL_FAILED = {
     "player_lacks_caps": "The deal fell through: {player} doesn't have {amount} caps.",
     "npc_has_no_caps": "You found you have no caps to give.",
+    "skipped": "That didn't happen, because the step before it fell through.",
 }
 
 
@@ -62,7 +64,8 @@ class GameSession:
         self._sight = sight
         self._actions = actions
         self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
-        self._pending_actions: dict[int, tuple] = {}  # ref -> (Choice, player name), until the plugin reports back
+        # ref -> [(Choice, player name)] in the order sent; the plugin reports each one back in order
+        self._pending_actions: dict[int, list[tuple]] = {}
         self._partner: tuple[int, float] | None = None  # (ref, time) of the last NPC the player talked to
         self._writer = writer
         self._write_lock = asyncio.Lock()
@@ -209,7 +212,8 @@ class GameSession:
             log.exception("dialogue failed")
             await self.send({"type": "error", "request_id": message.get("request_id"), "text": str(error)})
             return
-        acting = asyncio.create_task(self._act(npc, player))  # decided while the reply is voiced
+        fight = any(a.get("fighting_player") for a in scene.audience + (message.get("nearby") or []))
+        acting = asyncio.create_task(self._act(npc, player, fight))  # decided while the reply is voiced
         await self._deliver(message, npc, answer)
         await acting
 
@@ -228,30 +232,31 @@ class GameSession:
             else:
                 log.info("%s stays quiet", bystander.get("name"))
 
-    async def _act(self, npc: dict, player: dict | None) -> None:
+    async def _act(self, npc: dict, player: dict | None, fight: bool = False) -> None:
         if self._actions is None:
             return
         player_name = (player or {}).get("name") or "Courier"
         try:
             context = self._dialogue.context_for(npc)
-            choice = await self._actions.decide(npc, context.merchant, context.goods, player_name,
-                                                self._dialogue.recent_lines(npc))
+            choices = await self._actions.decide(npc, context.merchant, context.goods, player_name,
+                                                 self._dialogue.recent_lines(npc), fight)
         except Exception:
             log.exception("choosing an action failed")
             return
-        if choice.action == "none":
+        if not choices:
             return
-        log.info("%s does: %s", npc.get("name"), choice.describe())
-        self._pending_actions[npc["ref_id"]] = (choice, player_name)
-        await self.send({"type": "npc_action", "ref_id": npc["ref_id"], "action": choice.action,
-                         "item": choice.item.key if choice.item else None,
-                         "count": choice.count, "amount": choice.amount})
+        log.info("%s does: %s", npc.get("name"), ", then ".join(c.describe() for c in choices))
+        self._pending_actions.setdefault(npc["ref_id"], []).extend((c, player_name) for c in choices)
+        await self.send({"type": "npc_actions", "ref_id": npc["ref_id"], "actions": [
+            {"action": c.action, "item": c.item.key if c.item else None, "count": c.count, "amount": c.amount}
+            for c in choices]})
 
     async def _on_action_result(self, message: dict) -> None:
         ref = message.get("ref_id")
-        choice, player_name = self._pending_actions.pop(ref, (None, "Courier"))
-        if choice is None:
+        pending = self._pending_actions.get(ref)
+        if not pending:
             return
+        choice, player_name = pending.pop(0)
         values = {"player": player_name, "amount": choice.amount, "count": choice.count,
                   "item": choice.item.name if choice.item else ""}
         if message.get("ok"):

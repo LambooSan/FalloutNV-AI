@@ -69,6 +69,30 @@ class FrameGrabber:
                 self._cameras[index] = None
         return self._cameras[index]
 
+    def _grab_frame(self, index: int, region: tuple[int, int, int, int]):
+        """A BGRA frame, or None. Fullscreen switches can leave Desktop Duplication in a broken state
+        (DXGI_ERROR_ACCESS_LOST, then DXGI_ERROR_INVALID_CALL): the camera is then rebuilt once."""
+        for attempt in range(2):
+            camera = self._camera(index)
+            if camera is None:
+                return None
+            try:
+                for _ in range(10):  # None means "no new frame since last grab": a running game draws constantly
+                    frame = camera.grab(region=region)
+                    if frame is not None:
+                        return frame
+                    time.sleep(0.02)
+                return None
+            except Exception as error:
+                log.warning("screen capture failed (%s), %s", error.__class__.__name__,
+                            "rebuilding the capture" if attempt == 0 else "giving up on this frame")
+                try:
+                    camera.release()
+                except Exception:
+                    pass
+                self._cameras.pop(index, None)
+        return None
+
     def _grab(self, hwnd: int):
         from PIL import Image
 
@@ -86,12 +110,7 @@ class FrameGrabber:
                 continue
             region = (max(window[0] - desk.left, 0), max(window[1] - desk.top, 0),
                       min(window[2] - desk.left, desk.right - desk.left), min(window[3] - desk.top, desk.bottom - desk.top))
-            frame = None
-            for _ in range(10):  # None means "no new frame since last grab": a running game draws constantly
-                frame = camera.grab(region=region)
-                if frame is not None:
-                    break
-                time.sleep(0.02)
+            frame = self._grab_frame(index, region)
             if frame is None:
                 return None
             rgb = np.ascontiguousarray(frame[..., 2::-1])  # BGRA -> RGB

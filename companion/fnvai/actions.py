@@ -28,20 +28,28 @@ DESCRIPTIONS = {
             "Also ends a fight.",
     "attack": "Attack {player}. Only if you feel seriously threatened, are hostile, or were provoked past your limit.",
     "trade": "Open the trading screen with {player}: they asked to see your wares and you are willing.",
-    "sell": "Hand {player} an item (set item and count) for caps (set amount = total price): "
-            "a deal was agreed and you are handing it over now.",
-    "give_item": "Give {player} an item for free (set item and count).",
-    "give_caps": "Hand {player} caps (set amount): you agreed to pay, reward or lend them money.",
-    "take_caps": "Take caps from {player} (set amount): they are paying you for a service or a favour now.",
+    "sell": "Hand {player} an item for caps: a deal was agreed and you are handing it over now. "
+            "Set item, count (exactly how many were agreed) and amount (the total price).",
+    "give_item": "Give {player} an item for free. Set item and count: exactly as many as you just said, "
+                 "not the most you could give.",
+    "give_caps": "Caps go FROM YOU TO {player} (set amount): you pay, reward or lend them money "
+                 "(\"here's a hundred caps\").",
+    "take_caps": "Caps go FROM {player} TO YOU (set amount): they pay you for a service, a favour or "
+                 "a truce, not for an item.",
+    "make_peace": "End the fight: you and everyone around who is fighting {player} stop attacking them. "
+                  "Use when a truce, surrender or payoff was just agreed.",
 }
 
 _SYSTEM = (
     "You decide what {npc} physically does right after the last line of this conversation in Fallout: "
-    "New Vegas. Choose the action that matches what was just said; most of the time that is \"none\". "
-    "Only choose an action if {npc}'s last words commit to it now (\"here you go\", \"let's go\"), not if "
-    "they only consider it, ask questions or set conditions. For a deal, use the price agreed earlier in "
-    "the conversation.\n\nActions:\n{actions}{goods}"
+    "New Vegas. List the actions that match what was just said, in order (up to 3: a payoff that ends "
+    "a fight is take_caps then make_peace); most of the time the list is just [\"none\"]. "
+    "Only choose an action if {npc}'s last words commit to it now (\"here you go\", \"let's go\", "
+    "\"deal\"), not if they only consider it, ask questions or set conditions. For a deal, use the price "
+    "agreed earlier in the conversation. Selling an item for caps is one \"sell\" action with the total "
+    "price as amount, never give_item plus take_caps.\n\nActions:\n{actions}{goods}"
 )
+MAX_ACTIONS = 3
 
 
 @dataclass(frozen=True)
@@ -63,11 +71,14 @@ class Choice:
 NOTHING = Choice()
 
 
-def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Good] | None = None) -> list[str]:
+def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Good] | None = None,
+                      fight: bool = False) -> list[str]:
+    """`fight`: the NPC or someone around is fighting the player right now."""
     actions = ["none", "stop" if following else "follow"]
-    if npc.get("in_combat"):
-        actions.append("stop")
-    actions.append("attack")
+    if fight:
+        actions.append("make_peace")
+    if not npc.get("fighting_player"):
+        actions.append("attack")
     if merchant:
         actions.append("trade")
     if goods:
@@ -76,14 +87,25 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
     return list(dict.fromkeys(actions))
 
 
-def parse_choice(text: str, actions: list[str], goods: list[Good] | None = None) -> Choice:
-    """Validates the model's JSON against what is on offer; anything doubtful becomes "none".
+def parse_choices(text: str, actions: list[str], goods: list[Good] | None = None) -> list[Choice]:
+    """Validates the model's JSON against what is on offer; anything doubtful is dropped.
     Tolerates servers that ignore the schema and wrap JSON in prose or code fences."""
     match = re.search(r"\{.*\}", text, re.DOTALL)
     try:
         data = json.loads(match.group(0)) if match else {}
     except json.JSONDecodeError:
         data = {}
+    items = data.get("actions") if isinstance(data.get("actions"), list) else [data]
+    choices = []
+    for item in items[:MAX_ACTIONS]:
+        choice = parse_choice(item if isinstance(item, dict) else {}, actions, goods)
+        if choice != NOTHING and choice not in choices:
+            choices.append(choice)
+    return choices
+
+
+def parse_choice(data: dict, actions: list[str], goods: list[Good] | None = None) -> Choice:
+    """One action from its JSON object; anything doubtful becomes "none"."""
     action = data.get("action") if data.get("action") in actions else "none"
 
     def number(key: str, high: int) -> int:
@@ -113,19 +135,25 @@ class ActionPicker:
                                    timeout=config.timeout_seconds)
 
     async def pick(self, npc: dict, player_name: str, conversation: list[str], actions: list[str],
-                   goods: list[Good] | None = None) -> Choice:
+                   goods: list[Good] | None = None) -> list[Choice]:
         name = npc.get("name") or "the NPC"
         listing = "\n".join(f"- {a}: {DESCRIPTIONS[a].format(player=player_name)}" for a in actions)
         goods_text = ""
         if goods:
             goods_text = "\n\nItems " + name + " can hand over (use the id as item):\n" + "\n".join(
                 f"- {g.edid} = {g.name}, up to {g.max_count}, {g.price} caps each" for g in goods)
-        schema = {"type": "object", "additionalProperties": False,
-                  "required": ["action", "item", "count", "amount"],
-                  "properties": {"action": {"type": "string", "enum": actions},
-                                 "item": {"type": "string", "enum": [g.edid for g in goods or []] + ["none"]},
-                                 "count": {"type": "integer", "minimum": 0, "maximum": 20},
-                                 "amount": {"type": "integer", "minimum": 0, "maximum": 5000}}}
+        # Count is a string from a fixed list: with grammar-constrained decoding (llama.cpp) an integer
+        # "2" kept running on into "20" or "2000000000000000". A closing quote ends it naturally.
+        most = max([g.max_count for g in goods or []] + [1])
+        one = {"type": "object", "additionalProperties": False,
+               "required": ["action", "item", "count", "amount"],
+               "properties": {"action": {"type": "string", "enum": actions},
+                              "item": {"type": "string", "enum": [g.edid for g in goods or []] + ["none"]},
+                              "count": {"type": "string", "enum": [str(n) for n in range(0, most + 1)]},
+                              "amount": {"type": "integer"}}}
+        schema = {"type": "object", "additionalProperties": False, "required": ["actions"],
+                  "properties": {"actions": {"type": "array", "items": one,
+                                             "minItems": 1, "maxItems": MAX_ACTIONS}}}
         extra: dict = {"response_format": {"type": "json_schema",
                                            "json_schema": {"name": "npc_action", "strict": True, "schema": schema}}}
         if self._config.reasoning_effort:
@@ -133,14 +161,14 @@ class ActionPicker:
         response = await self._client.chat.completions.create(
             model=self._config.model,
             temperature=0.1,
-            max_tokens=80,
+            max_tokens=200,
             extra_body=extra,
             messages=[
                 {"role": "system", "content": _SYSTEM.format(npc=name, actions=listing, goods=goods_text)},
                 {"role": "user", "content": "\n".join(conversation)},
             ],
         )
-        return parse_choice(response.choices[0].message.content or "", actions, goods)
+        return parse_choices(response.choices[0].message.content or "", actions, goods)
 
 
 class Actions:
@@ -154,12 +182,13 @@ class Actions:
         self.following.clear()
 
     async def decide(self, npc: dict, merchant: bool, goods: list[Good], player_name: str,
-                     conversation: list[str]) -> Choice:
+                     conversation: list[str], fight: bool = False) -> list[Choice]:
         ref = npc["ref_id"]
-        actions = available_actions(npc, merchant, ref in self.following, goods)
-        choice = await self._picker.pick(npc, player_name, conversation, actions, goods)
-        if choice.action == "follow":
-            self.following.add(ref)
-        elif choice.action in ("stop", "attack"):
-            self.following.discard(ref)
-        return choice
+        actions = available_actions(npc, merchant, ref in self.following, goods, fight)
+        choices = await self._picker.pick(npc, player_name, conversation, actions, goods)
+        for choice in choices:
+            if choice.action == "follow":
+                self.following.add(ref)
+            elif choice.action in ("stop", "attack"):
+                self.following.discard(ref)
+        return choices
