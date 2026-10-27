@@ -39,7 +39,9 @@ namespace fnvai
 	// each with "distance" (game units, ~1.43 cm each), "sees_player" and "in_combat".
 	// Uses the game's GetDead / GetLOS / IsInCombat condition functions.
 	void SetActorConditions(ConditionEval dead, ConditionEval lineOfSight, ConditionEval inCombat,
-		ConditionEval itemCount);
+		ConditionEval itemCount, ConditionEval sitting);
+	// Whether talking gestures would look right: a standing, unarmed human not in combat.
+	bool CanGesture(TESObjectREFR* ref);
 	json NearbyActors(float maxDistance, UInt32 maxCount);
 
 	// A living NPC or creature reference by its ref ID, or null.

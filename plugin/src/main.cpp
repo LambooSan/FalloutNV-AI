@@ -16,6 +16,8 @@
 #include "PluginAPI.h"
 
 #include <filesystem>
+#include <iterator>
+#include <unordered_map>
 
 IDebugLog gLog("FNVAI.log");
 
@@ -271,6 +273,75 @@ namespace
 		}
 	}
 
+	// --- Body language while an NPC's voice plays ---------------------------------------------
+	// The companion says "this NPC talks for N more seconds" before each voiced clip. Meanwhile
+	// the NPC looks at the player and, if standing and unarmed, gestures now and then. The plugin
+	// keeps the clock itself, so a lost connection can't leave anyone frozen mid-gesture.
+
+	// Conversation gestures from FalloutNV.esm (IDLE forms, Characters\_Male\IdleAnims\talk_*.kf).
+	constexpr const char* kTalkGestures[] = {
+		"00026F96",  // TalkToPlayerLHCasualA124
+		"00026F9A",  // TalkToPlayerLHCasualC110
+		"00026F9C",  // TalkToPlayerLHCasualD110
+		"00026F99",  // LooseTalkToPlayerRHCasualB100
+		"00026F9D",  // LooseTalkToPlayerRHCasualD110
+		"00026F9E",  // LooseTalkToPlayerLHCasualE100
+		"0001E5F4",  // LooseTalkHeadNodNeutral
+	};
+	constexpr ULONGLONG kGestureEveryMs = 4500;
+	constexpr ULONGLONG kLingerMs = 400;  // keep looking a moment after the voice stops
+
+	struct Speaking
+	{
+		ULONGLONG until = 0;
+		ULONGLONG nextGesture = 0;
+		bool gestures = false;
+	};
+	std::unordered_map<UInt32, Speaking> g_speaking;
+
+	void OnNpcSpeech(const fnvai::json& message)
+	{
+		const UInt32 refId = message.value("ref_id", 0u);
+		TESObjectREFR* npc = fnvai::LivingActor(refId);
+		if (!npc)
+			return;
+		const ULONGLONG now = GetTickCount64();
+		const auto seconds = (std::max)(0.0, (std::min)(message.value("seconds", 0.0), 60.0));
+		auto [it, started] = g_speaking.try_emplace(refId);
+		Speaking& speaking = it->second;
+		speaking.until = (std::max)(speaking.until, now + static_cast<ULONGLONG>(seconds * 1000) + kLingerMs);
+		if (started)
+		{
+			Run("Look player", npc);
+			speaking.gestures = fnvai::CanGesture(npc);
+			speaking.nextGesture = now;
+		}
+	}
+
+	void UpdateSpeaking()
+	{
+		const ULONGLONG now = GetTickCount64();
+		for (auto it = g_speaking.begin(); it != g_speaking.end();)
+		{
+			TESObjectREFR* npc = fnvai::LivingActor(it->first);
+			Speaking& speaking = it->second;
+			if (!npc || now >= speaking.until)
+			{
+				if (npc)
+					Run("StopLook", npc);
+				it = g_speaking.erase(it);
+				continue;
+			}
+			if (speaking.gestures && now >= speaking.nextGesture)
+			{
+				const char* gesture = kTalkGestures[now % std::size(kTalkGestures)];
+				Run((std::string("PlayIdle ") + gesture).c_str(), npc);
+				speaking.nextGesture = now + kGestureEveryMs;
+			}
+			++it;
+		}
+	}
+
 	// Called every frame on the game thread: handles whatever the companion sent.
 	void ProcessIncoming()
 	{
@@ -291,6 +362,10 @@ namespace
 			else if (type == "npc_action")
 			{
 				RunAction(message);
+			}
+			else if (type == "npc_speech")
+			{
+				OnNpcSpeech(message);
 			}
 			else if (type == "watch_quests")
 			{
@@ -331,6 +406,7 @@ namespace
 		case NVSEMessagingInterface::kMessage_MainGameLoop:
 			PollPushToTalk();
 			ProcessIncoming();
+			UpdateSpeaking();
 			break;
 		case NVSEMessagingInterface::kMessage_ExitGame:
 			g_bridge.Stop();
@@ -415,7 +491,8 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	};
 	g_isKeyPressed = evalOf("IsKeyPressed");
 	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"));
-	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"));
+	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"),
+		evalOf("GetSitting"));
 	g_console = static_cast<NVSEConsoleInterface*>(nvse->QueryInterface(kInterface_Console));
 
 	nvse->SetOpcodeBase(kOpcodeBase);

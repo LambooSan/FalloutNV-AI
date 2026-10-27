@@ -46,7 +46,7 @@ class FakeEngine:
 
     def synthesize(self, text, reference, language):
         self.spoken.append((text, reference.name, language))
-        return np.zeros(100, dtype=np.float32)
+        return np.zeros(2400, dtype=np.float32)  # 0.1 s at 24 kHz
 
 
 class FakePlayer:
@@ -54,8 +54,10 @@ class FakePlayer:
         self.generation = 0
         self.played = []
 
-    def play(self, audio, generation):
+    def play(self, audio, generation, on_start=None):
         self.played.append(generation)
+        if on_start is not None:
+            on_start(len(audio) / 24000)
 
     def stop(self):
         self.generation += 1
@@ -79,6 +81,26 @@ async def test_speech_uses_npc_voice_type_and_falls_back_by_gender(tmp_path):
     await speech.say(sunny, "Пошли, гекконы сами себя не перестреляют.", "ru", index)
     assert engine.spoken[-1][1] == "femaleadult01default.wav"
     assert player.played
+
+
+async def test_game_is_told_how_long_the_npc_talks(tmp_path):
+    import asyncio
+
+    data = tmp_path / "Data"
+    _write_voice(data / "Sound" / "Voice" / "falloutnv.esm" / "MaleAdult01Default", "a_b_1_1.ogg", 6)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    speech = Speech(FakeEngine(), FakePlayer())
+    await speech.load()
+    speech.attach_game(data, tmp_path / "cache", send)
+    await speech.say({"ref_id": 77, "name": "Чет", "female": False},
+                     "Первое предложение достаточно длинное. Второе тоже вполне себе длинное.", "ru", FormIndex())
+    await asyncio.sleep(0.05)  # the callbacks hop threads via the event loop
+    assert [m["ref_id"] for m in sent] == [77, 77]
+    assert all(m["type"] == "npc_speech" and m["seconds"] > 0 for m in sent)
 
 
 async def test_speech_is_silent_until_the_game_is_attached():

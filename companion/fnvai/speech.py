@@ -13,6 +13,7 @@ import logging
 import queue
 import re
 import threading
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import numpy as np
@@ -53,13 +54,14 @@ class Player:
     def __init__(self, device: str | int | None = None, volume: float = 1.0):
         self._device = device or None
         self._volume = volume
-        self._queue: queue.Queue[tuple[int, np.ndarray]] = queue.Queue()
+        self._queue: queue.Queue[tuple[int, np.ndarray, Callable | None]] = queue.Queue()
         self._generation = 0  # bumped by stop(); clips queued before it are dropped
         self._thread = threading.Thread(target=self._run, name="speech-player", daemon=True)
         self._thread.start()
 
-    def play(self, audio: np.ndarray, generation: int) -> None:
-        self._queue.put((generation, audio))
+    def play(self, audio: np.ndarray, generation: int, on_start: Callable[[float], None] | None = None) -> None:
+        """Queues a clip; `on_start(seconds)` is called (on the player thread) as it starts playing."""
+        self._queue.put((generation, audio, on_start))
 
     @property
     def generation(self) -> int:
@@ -76,9 +78,11 @@ class Player:
         import sounddevice as sd
 
         while True:
-            generation, audio = self._queue.get()
+            generation, audio, on_start = self._queue.get()
             if generation != self._generation:
                 continue
+            if on_start is not None:
+                on_start(len(audio) / OUTPUT_RATE)
             sd.play(np.clip(audio * self._volume, -1, 1), OUTPUT_RATE, device=self._device)
             sd.wait()
 
@@ -89,6 +93,9 @@ class Speech:
         self._player = player
         self._library: VoiceLibrary | None = None
         self.error: str | None = "still loading"
+        # Tells the game an NPC is talking (so it can look at the player and gesture).
+        self._send: Callable[[dict], Awaitable[None]] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     async def load(self) -> None:
         try:
@@ -98,8 +105,22 @@ class Speech:
             self.error = str(error)
             log.error("speech unavailable: %s", error)
 
-    def attach_game(self, data_dir: Path, cache_dir: Path) -> None:
+    def attach_game(self, data_dir: Path, cache_dir: Path,
+                    send: Callable[[dict], Awaitable[None]] | None = None) -> None:
         self._library = VoiceLibrary(data_dir, cache_dir)
+        self._send = send
+        self._loop = asyncio.get_running_loop()
+
+    def _speaking_callback(self, ref_id: int) -> Callable[[float], None] | None:
+        if self._send is None or self._loop is None:
+            return None
+        send, loop = self._send, self._loop
+
+        def started(seconds: float) -> None:  # runs on the player thread
+            message = {"type": "npc_speech", "ref_id": ref_id, "seconds": round(seconds, 2)}
+            loop.call_soon_threadsafe(lambda: loop.create_task(send(message)))
+
+        return started
 
     @property
     def ready(self) -> bool:
@@ -128,6 +149,7 @@ class Speech:
             log.warning("no voice for %s (%s)", npc.get("name"), voice)
             return
         generation = self._player.generation
+        on_start = self._speaking_callback(npc["ref_id"]) if "ref_id" in npc else None
         for chunk in split_sentences(text):
             if self._player.generation != generation:
                 return  # interrupted: don't keep synthesizing
@@ -136,4 +158,4 @@ class Speech:
             except Exception:
                 log.exception("speech synthesis failed for %r", chunk)
                 return
-            self._player.play(audio, generation)
+            self._player.play(audio, generation, on_start)

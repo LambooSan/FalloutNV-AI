@@ -108,7 +108,7 @@ class GameSession:
         lore = self._dialogue.lore
         data_dir = message.get("data_dir")
         if self._speech is not None and data_dir:
-            self._speech.attach_game(Path(data_dir), CACHE_DIR)
+            self._speech.attach_game(Path(data_dir), CACHE_DIR, self.send)
         if lore is not None and data_dir:
             encoding = f"cp{probe.get('code_page', 1252)}"
             try:

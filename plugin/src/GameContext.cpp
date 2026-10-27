@@ -23,6 +23,7 @@ namespace fnvai
 		ConditionEval g_getLineOfSight = nullptr;
 		ConditionEval g_isInCombat = nullptr;
 		ConditionEval g_getItemCount = nullptr;
+		ConditionEval g_getSitting = nullptr;
 
 		// The game's process lists at 0x11E0E80, laid out as JIP LN reads them (xNVSE's own
 		// ActorProcessManager is marked unverified). Actors near the player are in the
@@ -243,12 +244,21 @@ namespace fnvai
 	}
 
 	void SetActorConditions(ConditionEval dead, ConditionEval lineOfSight, ConditionEval inCombat,
-		ConditionEval itemCount)
+		ConditionEval itemCount, ConditionEval sitting)
 	{
 		g_getDead = dead;
 		g_getLineOfSight = lineOfSight;
 		g_isInCombat = inCombat;
 		g_getItemCount = itemCount;
+		g_getSitting = sitting;
+	}
+
+	bool CanGesture(TESObjectREFR* ref)
+	{
+		if (!ref || ref->typeID != kFormType_Character)
+			return false;  // creatures and robots have their own skeletons
+		return !EvaluateOn(g_getSitting, ref) && !EvaluateOn(g_isInCombat, ref)
+			&& !static_cast<Actor*>(ref)->IsWeaponOut();
 	}
 
 	TESObjectREFR* LivingActor(UInt32 refId)
