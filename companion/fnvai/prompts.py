@@ -87,8 +87,10 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         lines += ["", "## How you talk", context.speech]
     battle = []
     if npc.get("fighting_player") or npc.get("in_combat"):
-        battle.append(f"You are in a fight right now (most likely with {player_name}): you are attacking "
-                      "and may get shot back. Your words should reflect that.")
+        battle.append(f"You are in a fight right now (most likely with {player_name}). You can end it: if "
+                      f"{player_name} backs off, apologizes, pays or otherwise gives you a reason you'd accept, "
+                      "say plainly that you'll stop shooting, and the fight really stops. If you won't, say "
+                      "why. Act as your character would, not more hostile than they are.")
     if fighting:
         battle.append(f"{', '.join(fighting)} {'is' if len(fighting) == 1 else 'are'} attacking "
                       f"{player_name} right now.")

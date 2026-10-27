@@ -37,7 +37,8 @@ DESCRIPTIONS = {
     "take_caps": "Caps go FROM {player} TO YOU (set amount): they pay you for a service, a favour or "
                  "a truce, not for an item.",
     "make_peace": "End the fight: you and everyone around who is fighting {player} stop attacking them. "
-                  "Use when a truce, surrender or payoff was just agreed.",
+                  "Use when you just agreed to a truce, surrender or payoff, or accepted {player} backing off "
+                  "or leaving (\"fine, go then\", \"let's part ways\", \"I'll hold my fire\").",
 }
 
 _SYSTEM = (
@@ -45,7 +46,9 @@ _SYSTEM = (
     "New Vegas. List the actions that match what was just said, in order (up to 3: a payoff that ends "
     "a fight is take_caps then make_peace); most of the time the list is just [\"none\"]. "
     "Only choose an action if {npc}'s last words commit to it now (\"here you go\", \"let's go\", "
-    "\"deal\"), not if they only consider it, ask questions or set conditions. For a deal, use the price "
+    "\"deal\"), not if they only consider it, ask questions, or demand something first (\"pay me first\", "
+    "\"drop the gun first\"). Terms about later (\"and don't come back\") don't stop an agreement from "
+    "counting. For a deal, use the price "
     "agreed earlier in the conversation. Selling an item for caps is one \"sell\" action with the total "
     "price as amount, never give_item plus take_caps.\n\nActions:\n{actions}{goods}"
 )

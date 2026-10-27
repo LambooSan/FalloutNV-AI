@@ -218,7 +218,7 @@ class GameSession:
             return
         # A fight is on if anyone around is in combat. "fighting_player" (their combat target is the player)
         # is more precise but the game doesn't always report it, so plain combat counts too.
-        around = [npc] + (message.get("nearby") or [])
+        around = list({a["ref_id"]: a for a in [npc] + (message.get("nearby") or []) if a.get("ref_id")}.values())
         fighters = [a for a in around if a.get("fighting_player") or a.get("in_combat")]
         fight = bool(fighters)
         if fight:

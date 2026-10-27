@@ -27,6 +27,14 @@ CASES = [
      ("take_caps", "make_peace"), (0, 2500)),
     ("Труди", True, False, [], ["Курьер: Хватит стрелять, давай поговорим!",
                                  "Труди: Поговорим, когда ты перестанешь крушить наш город!"], "none", None),
+    # From the game: Easy Pete lets the player walk away mid-fight.
+    ("Забей-Пит", False, False, [], [
+        "Курьер: Ну так давай, разойдемся, перестань в меня стрелять, я вот отхожу от тебя уже.",
+        "Забей-Пит: Ну, раз ты решил уйти по-хорошему, то и уходи. Только не оборачивайся и не "
+        "вздумай больше пугать местных стариков."], ("make_peace",), None),
+    ("Забей-Пит", False, False, [], [
+        "Курьер: Перестань в меня стрелять!",
+        "Забей-Пит: Ты слишком много болтаешь для того, кто стоит перед дулом моего Магнума."], "none", None),
     ("Санни Смайлс", False, False, [], ["Курьер: Санни, пойдёшь со мной в Примм?",
                                          "Санни Смайлс: Конечно, только винтовку возьму. Пошли!"], "follow", None),
     ("Санни Смайлс", False, False, [], ["Курьер: Может, когда-нибудь сходим вместе на охоту?",
@@ -63,7 +71,7 @@ async def main() -> int:
     picker = ActionPicker(load_config(Path(__file__).resolve().parents[1] / "config.yaml").llm)
     wrong = 0
     for name, merchant, following, goods, conversation, expected, numbers in CASES:
-        fight = isinstance(expected, tuple) and "make_peace" in expected or "стрелять" in conversation[0]
+        fight = isinstance(expected, tuple) and "make_peace" in expected or "стрел" in conversation[0]
         npc = {"name": name, "fighting_player": fight}
         actions = available_actions(npc, merchant, following, goods, fight)
         started = time.perf_counter()
