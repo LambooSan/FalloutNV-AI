@@ -99,8 +99,11 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
         target = next((a for a in talkers if a["ref_id"] == partner_ref
                        and a.get("distance", 1e9) <= config.hearing_radius), None)
     if target is None:
-        facing = [a for a in talkers if a.get("distance", 1e9) <= config.talk_radius and a.get("sees_player")]
-        target = facing[0] if facing else None  # nearby is sorted by distance
+        # The game's line-of-sight check includes the NPC's field of view: someone right next to the
+        # player with their back turned "can't see" them, yet would obviously hear and answer.
+        candidates = [a for a in talkers if a.get("distance", 1e9) <= config.close_radius
+                      or (a.get("distance", 1e9) <= config.talk_radius and a.get("sees_player"))]
+        target = candidates[0] if candidates else None  # nearby is sorted by distance
     if target is None:
         return Scene(None)
 
