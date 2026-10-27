@@ -1,0 +1,44 @@
+# Background every NPC in the Mojave knows. Kept short: it goes into every prompt.
+# {EditorID} is replaced with that form's name in the player's localization.
+
+# Placeholders for things that have a localized name but no usable EditorID
+# (towns are named by their map markers). Usable as {Name} in any lore file.
+names:
+  Goodsprings: FalloutNV.esm:0CDF51
+  GoodspringsSource: FalloutNV.esm:0E3938
+  GoodspringsCemetery: FalloutNV.esm:1088F6
+  Primm: FalloutNV.esm:0CDF46
+  Nipton: FalloutNV.esm:0CDF13
+
+# How the localization names things that appear in lore text only in English. Added to the
+# prompt for that language so the model uses the game's terms instead of its own translation.
+# ru: taken from NPC names in the Russian FalloutNV.esm ("Боец НКР", "Охранник \"Красного каравана\"", ...).
+glossary:
+  ru:
+    NCR / New California Republic: НКР
+    Caesar's Legion: Легион Цезаря
+    Powder Gangers: Подрывники
+    Great Khans: Великие ханы
+    Brotherhood of Steel: Братство Стали
+    Followers of the Apocalypse: Последователи Апокалипсиса
+    The Kings: Короли
+    Crimson Caravan: Красный караван
+    Mr. House: Мистер Хаус
+    the Strip: Стрип
+    Securitron: секьюритрон
+    The Chairmen: Председатели
+    caps: крышки
+
+# Everyday wasteland words the speech recognizer should expect (it mishears rare ones,
+# e.g. "гекконов" -> "Магиконов"). Local names are added automatically from the lore.
+speech_words:
+  ru: [гекконы, крышки, стимулятор, Пип-Бой, радиация, винтовка, патроны, Курьер, Мохаве, Нью-Вегас, Бенни, Виктор]
+  en: [geckos, caps, stimpak, Pip-Boy, radiation, rifle, ammo, Courier, Mojave, New Vegas, Benny, Victor]
+
+facts:
+  - "The year is 2281. Two centuries ago the Great War destroyed the old world; people now scrape by in the Mojave Wasteland of what was once Nevada."
+  - "The New California Republic (NCR) has pushed east into the Mojave. It holds Hoover Dam, a base at McCarran airport and outposts along the roads. Many locals find NCR taxes and soldiers both useful and annoying."
+  - "Caesar's Legion, a brutal slaver army in Roman style, holds the lands east of the Colorado River. Four years ago the NCR beat it at the First Battle of Hoover Dam; everyone expects it to attack again."
+  - "New Vegas, the old Las Vegas Strip, is a walled city of casinos run by the mysterious Mr. House and guarded by his Securitron robots. Getting onto the Strip takes money or a passport."
+  - "Caps (bottle caps) are the common currency. Water, food, ammunition and medicine are always in demand."
+  - "Dangers of the wasteland: geckos, giant radscorpions, cazadores, deathclaws, raiders, Fiends, and the Powder Gangers, escaped convicts armed with dynamite."

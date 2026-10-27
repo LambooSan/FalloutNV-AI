@@ -1,0 +1,307 @@
+"""TCP server the game plugin connects to.
+
+Wire format: newline-delimited JSON, one UTF-8 object per line, both ways.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+from . import PROTOCOL_VERSION
+from .actions import Actions
+from .config import Config
+from .conversation import build_scene, mentioned_in
+from .dialogue import Dialogue
+from .esm import FormIndex
+from .language import detect_language
+from .lore import parse_quest_states
+from .speech import Speech
+from .vision import Sight
+from .voice import VoiceInput
+
+log = logging.getLogger(__name__)
+
+CACHE_DIR = Path(__file__).resolve().parents[1] / "cache"
+
+NOTICES = {
+    "not_heard": {"ru": "Не расслышал, повторите", "en": "Didn't catch that"},
+    "voice_unavailable": {"ru": "Голосовой ввод недоступен, см. окно компаньона",
+                          "en": "Voice input unavailable, see the companion window"},
+    "mute": {"ru": "{name} не умеет говорить", "en": "{name} can't talk"},
+    "nobody": {"ru": "Рядом некому ответить", "en": "Nobody around to answer"},
+    "player_lacks_caps": {"ru": "Не хватает крышек", "en": "Not enough caps"},
+}
+
+# What NPCs are told after the game carried out (or refused) their action.
+_DEAL_DONE = {
+    "sell": "Deal done: {player} paid {amount} caps and received {item} x{count}.",
+    "give_item": "{player} received {item} x{count} from you.",
+    "give_caps": "You handed {player} {amount} caps.",
+    "take_caps": "{player} paid you {amount} caps.",
+}
+_DEAL_FAILED = {
+    "player_lacks_caps": "The deal fell through: {player} doesn't have {amount} caps.",
+    "npc_has_no_caps": "You found you have no caps to give.",
+}
+
+
+class GameSession:
+    """State for one connected game."""
+
+    def __init__(self, config: Config, dialogue: Dialogue, voice: VoiceInput | None,
+                 writer: asyncio.StreamWriter, speech: Speech | None = None, sight: Sight | None = None,
+                 actions: Actions | None = None):
+        self._config = config
+        self._dialogue = dialogue
+        self._voice = voice
+        self._speech = speech
+        self._sight = sight
+        self._actions = actions
+        self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
+        self._pending_actions: dict[int, tuple] = {}  # ref -> (Choice, player name), until the plugin reports back
+        self._writer = writer
+        self._write_lock = asyncio.Lock()
+        self._push_to_talk: dict | None = None  # the ptt_start message while the key is held
+        self.language = detect_language(None, config.language)
+
+    async def send(self, message: dict) -> None:
+        data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
+        async with self._write_lock:
+            self._writer.write(data)
+            await self._writer.drain()
+
+    async def handle(self, message: dict) -> None:
+        kind = message.get("type")
+        if kind == "hello":
+            await self._on_hello(message)
+        elif kind == "game_loaded":
+            self._dialogue.forget_all()
+            if self._actions is not None:
+                self._actions.forget_all()
+            log.info("save loaded, player: %s", (message.get("player") or {}).get("name"))
+        elif kind == "player_say":
+            await self._on_player_say(message)
+        elif kind == "ptt_start":
+            await self._on_ptt_start(message)
+        elif kind == "ptt_stop":
+            await self._on_ptt_stop()
+        elif kind == "action_result":
+            await self._on_action_result(message)
+        else:
+            log.warning("unknown message type: %r", kind)
+
+    async def notice(self, key: str, **values) -> None:
+        texts = NOTICES[key]
+        await self.send({"type": "notice", "text": texts.get(self.language, texts["en"]).format(**values)})
+
+    async def _on_hello(self, message: dict) -> None:
+        if message.get("protocol") != PROTOCOL_VERSION:
+            log.warning("plugin speaks protocol %s, companion %s", message.get("protocol"), PROTOCOL_VERSION)
+        probe = message.get("language_probe") or {}
+        self.language = detect_language(probe, self._config.language)
+        log.info("game connected: plugin v%s, language %s (probe %s)",
+                 message.get("plugin_version"), self.language, probe)
+
+        lore = self._dialogue.lore
+        data_dir = message.get("data_dir")
+        if self._speech is not None and data_dir:
+            self._speech.attach_game(Path(data_dir), CACHE_DIR)
+        if lore is not None and data_dir:
+            encoding = f"cp{probe.get('code_page', 1252)}"
+            try:
+                lore.index = await asyncio.to_thread(FormIndex.build, Path(data_dir), encoding, CACHE_DIR)
+                log.info("form index: %d forms from %s", len(lore.index), data_dir)
+            except Exception:
+                log.exception("could not index the game's master files; lore names stay in English")
+                return
+            # Ask the plugin to report progress of the quests that lore depends on.
+            await self.send({"type": "watch_quests", "quests": lore.watched_quests()})
+
+    async def _on_player_say(self, message: dict) -> None:
+        await self._respond(message, (message.get("text") or "").strip())
+
+    async def _on_ptt_start(self, message: dict) -> None:
+        if self._speech is not None:
+            self._speech.interrupt()  # NPCs stop talking when the player starts
+        if self._voice is None or not self._voice.ready:
+            log.warning("push-to-talk pressed but voice input is unavailable: %s",
+                        self._voice.error if self._voice else "disabled in config")
+            await self.notice("voice_unavailable")
+            return
+        self._push_to_talk = message
+        self._voice.start()
+        if self._sight is not None:
+            # Grab the frame now, while the player looks at the scene, and describe it while they talk.
+            self._looking = asyncio.create_task(self._sight.look(message))
+        log.info("listening (talking to %s)", (message.get("npc") or {}).get("name"))
+
+    async def _on_ptt_stop(self) -> None:
+        message, self._push_to_talk = self._push_to_talk, None
+        if message is None:
+            return
+        npc = message.get("npc") or {}
+        lore = self._dialogue.lore
+        words = lore.speech_vocabulary(npc, self.language) if lore else [npc.get("name") or ""]
+        # People standing around are likely to be named ("Труди, ..."): prime their names too.
+        words = [a.get("name") or "" for a in message.get("nearby") or []][:6] + words
+        words = list(dict.fromkeys(w for w in words if w))
+        hint = ", ".join(words) + "." if words else ""
+        looking, self._looking = self._looking, None
+        text = await self._voice.stop(self.language, hint=hint)
+        if not text:
+            if looking is not None:
+                looking.cancel()
+            await self.notice("not_heard")
+            return
+        await self.send({"type": "player_said", "request_id": message.get("request_id"), "text": text})
+        await self._respond(message, text, looking)
+
+    async def _what_is_seen(self, looking: asyncio.Task | None) -> str | None:
+        if looking is None:
+            return None
+        try:
+            return await asyncio.wait_for(looking, timeout=self._sight.wait_seconds)
+        except asyncio.TimeoutError:
+            log.info("vision took too long; answering without it")
+            return None
+
+    def _can_talk(self, actor: dict) -> bool:
+        return not self._dialogue.context_for(actor).mute
+
+    async def _respond(self, message: dict, text: str, looking: asyncio.Task | None = None) -> None:
+        """Answers `text`; `message` carries npc (crosshair target, may be null), nearby, player, quests.
+        `looking` is a vision task started at push-to-talk; typed lines start one here."""
+        if not text:
+            return
+        if looking is None and self._sight is not None:
+            looking = asyncio.create_task(self._sight.look(message))
+        scene = build_scene(message, text, self._config.conversation, self._can_talk)
+        if scene.target is None:
+            if looking is not None:
+                looking.cancel()
+            crosshair = message.get("npc") or {}
+            if crosshair.get("ref_id"):  # looking at a dog and nobody else around to answer
+                await self.notice("mute", name=crosshair.get("name") or "?")
+            else:
+                await self.notice("nobody")
+            return
+        npc, player = scene.target, message.get("player")
+        quests = parse_quest_states(message.get("quests"))
+        log.info("player -> %s: %s (heard by %s)", npc.get("name"), text,
+                 ", ".join(a.get("name") or "?" for a in scene.audience[1:]) or "nobody else")
+        sight = await self._what_is_seen(looking)
+        try:
+            answer = await self._dialogue.reply(npc, player, text, self.language, quests, scene.audience, sight)
+        except Exception as error:  # the game must always get an answer
+            log.exception("dialogue failed")
+            await self.send({"type": "error", "request_id": message.get("request_id"), "text": str(error)})
+            return
+        acting = asyncio.create_task(self._act(npc, player))  # decided while the reply is voiced
+        await self._deliver(message, npc, answer)
+        await acting
+
+        # Someone standing nearby who was just named may want to chime in.
+        if not self._config.conversation.interjections:
+            return
+        candidates = scene.mentioned + [a for a in mentioned_in(answer, scene) if a not in scene.mentioned]
+        for bystander in candidates[:1]:
+            try:
+                line = await self._dialogue.interject(bystander, player, self.language, quests, scene.audience, sight)
+            except Exception:
+                log.exception("interjection failed")
+                return
+            if line:
+                await self._deliver(message, bystander, line)
+            else:
+                log.info("%s stays quiet", bystander.get("name"))
+
+    async def _act(self, npc: dict, player: dict | None) -> None:
+        if self._actions is None:
+            return
+        player_name = (player or {}).get("name") or "Courier"
+        try:
+            context = self._dialogue.context_for(npc)
+            choice = await self._actions.decide(npc, context.merchant, context.goods, player_name,
+                                                self._dialogue.recent_lines(npc))
+        except Exception:
+            log.exception("choosing an action failed")
+            return
+        if choice.action == "none":
+            return
+        log.info("%s does: %s", npc.get("name"), choice.describe())
+        self._pending_actions[npc["ref_id"]] = (choice, player_name)
+        await self.send({"type": "npc_action", "ref_id": npc["ref_id"], "action": choice.action,
+                         "item": choice.item.key if choice.item else None,
+                         "count": choice.count, "amount": choice.amount})
+
+    async def _on_action_result(self, message: dict) -> None:
+        ref = message.get("ref_id")
+        choice, player_name = self._pending_actions.pop(ref, (None, "Courier"))
+        if choice is None:
+            return
+        values = {"player": player_name, "amount": choice.amount, "count": choice.count,
+                  "item": choice.item.name if choice.item else ""}
+        if message.get("ok"):
+            template = _DEAL_DONE.get(choice.action)
+        else:
+            reason = message.get("reason") or "failed"
+            log.info("%s could not %s: %s", ref, choice.describe(), reason)
+            if reason in NOTICES:
+                await self.notice(reason)
+            template = _DEAL_FAILED.get(reason)
+        if template:
+            self._dialogue.note(ref, template.format(**values))
+
+    async def _deliver(self, message: dict, npc: dict, text: str) -> None:
+        """Subtitles now, voice as it gets synthesized."""
+        log.info("%s: %s", npc.get("name"), text)
+        await self.send({
+            "type": "npc_say",
+            "request_id": message.get("request_id"),
+            "ref_id": npc["ref_id"],
+            "speaker": npc.get("name") or "?",
+            "text": text,
+        })
+        if self._speech is not None:
+            index = self._dialogue.lore.index if self._dialogue.lore else FormIndex()
+            await self._speech.say(npc, text, self.language, index)
+
+
+async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = None,
+                speech: Speech | None = None, sight: Sight | None = None, actions: Actions | None = None) -> None:
+    async def on_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        log.info("connection from %s", peer)
+        session = GameSession(config, dialogue, voice, writer, speech, sight, actions)
+        tasks: set[asyncio.Task] = set()
+        try:
+            while line := await reader.readline():
+                try:
+                    message = json.loads(line.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    log.warning("bad line from game: %r", line[:200])
+                    continue
+                # Each message gets its own task so a slow model call never blocks the next line.
+                task = asyncio.create_task(session.handle(message))
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
+        except ConnectionError:
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            writer.close()
+            log.info("connection from %s closed", peer)
+
+    server = await asyncio.start_server(on_connect, config.server.host, config.server.port)
+    log.info("listening on %s:%s", config.server.host, config.server.port)
+    # Models load in the background: text replies work while they warm up.
+    if voice is not None:
+        asyncio.create_task(voice.load())
+    if speech is not None:
+        asyncio.create_task(speech.load())
+    async with server:
+        await server.serve_forever()

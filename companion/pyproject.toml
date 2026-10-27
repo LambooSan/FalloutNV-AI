@@ -1,0 +1,38 @@
+[project]
+name = "fnvai"
+version = "0.1.0"
+description = "Companion process for the FNVAI Fallout: New Vegas mod: LLM dialogue for NPCs"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.40",
+    "pyyaml>=6.0",
+    "numpy>=1.26",
+    "sounddevice>=0.4",
+    "faster-whisper>=1.1",
+    # CUDA runtime for faster-whisper on the GPU (no system CUDA toolkit needed)
+    "nvidia-cublas-cu12; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
+    # NPC voices. Install torch first from the CUDA index (RTX 50xx needs cu128 or newer):
+    #   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+    "soundfile>=0.12",
+    "coqui-tts[codec]>=0.27",
+    # NPC vision: Desktop Duplication capture of the game window
+    "dxcam>=0.0.5; sys_platform == 'win32'",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+fnvai = "fnvai.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["fnvai*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

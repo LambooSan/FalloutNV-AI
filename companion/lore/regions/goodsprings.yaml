@@ -1,0 +1,31 @@
+id: goodsprings
+# An NPC is "in" this region when their cell's EditorID starts with a prefix,
+# or when their bio names this region as home.
+cell_prefixes: [GS, Goodsprings]
+
+# Use {EditorID} only for proper names. Cells like GSGeneralStore are named "Goodsprings - store"
+# in localizations, which reads badly in speech; describe those in plain English instead.
+#
+# Quests used below (stages from FalloutNV.esm):
+#   VCG02 "Back in the Saddle" (Sunny):  50 = geckos at the first well dead, 100 = Sunny is dead
+#   VMS16 "Ghost Town Gunfight" (Ringo): 10 = courier agreed to help Ringo,
+#                                        50 = Sunny agreed to fight, completed = Powder Gangers beaten
+facts:
+  - "{Goodsprings} is a small settlement in the hills of the southwest Mojave, built around a natural spring. A few dozen people live here, mostly farmers, prospectors and drifters."
+  - "Places in town: {GSProspectorSaloonInterior}, where everyone gathers, run by {GSTrudy}; the general store, run by {GSChet}; {GSDocMitchellHouse}; the old schoolhouse; the gas station at the edge of town; {GoodspringsCemetery} on the hill; and {GoodspringsSource}, the spring the town is named for."
+  - "A few days ago a courier was shot in the head at {GoodspringsCemetery} by a smooth-talking man in a checkered suit, who had two Great Khans with him; they buried the courier and left. The robot {Victor} dug the courier out and carried them to {DocMitchell}, who saved their life. The men who did it headed south-east towards {Primm}."
+  - "{Victor}, a Securitron robot with a cowboy on its screen, showed up some time ago and lives in a shack up the hill. Nobody knows quite why he stays."
+
+  - text: "{GSRingo}, a trader with the Crimson Caravan, survived a Powder Ganger attack on his caravan and is hiding in the gas station. The Powder Gangers, led by {GSJoeCobb}, want him handed over and are threatening the town. People are scared and divided about what to do."
+    if: not VMS16.completed
+  - text: "The courier has offered to help {GSRingo} and is asking around town for people willing to stand against the Powder Gangers."
+    if: [VMS16.done(10), not VMS16.completed]
+  - text: "The town stood up to the Powder Gangers: with the courier's help {GSJoeCobb}'s gang was beaten, and {GSRingo} is safe. People are proud and relieved."
+    if: VMS16.completed
+
+  - text: "Geckos have moved in around {GoodspringsSource}, which makes fetching water dangerous."
+    if: not VCG02.done(50)
+  - text: "{GSSunnySmiles} and the courier cleared the geckos from {GoodspringsSource}; fetching water is safe again."
+    if: VCG02.done(50)
+  - text: "{GSSunnySmiles} is dead. The town mourns her."
+    if: VCG02.done(100)

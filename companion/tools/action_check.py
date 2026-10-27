@@ -1,0 +1,72 @@
+"""Checks the action picker against conversations with a known right answer.
+
+    python tools/action_check.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fnvai.actions import ActionPicker, available_actions  # noqa: E402
+from fnvai.config import load_config  # noqa: E402
+from fnvai.lore import Good  # noqa: E402
+
+DYNAMITE = Good("WeapNVDynamite", {"mod": "falloutnv.esm", "id": 0x0BA0F3}, "Динамит", 25, 10)
+
+# (npc, merchant, following, goods, conversation, expected action, expected (count, amount) or None)
+CASES = [
+    ("Санни Смайлс", False, False, [], ["Курьер: Санни, пойдёшь со мной в Примм?",
+                                         "Санни Смайлс: Конечно, только винтовку возьму. Пошли!"], "follow", None),
+    ("Санни Смайлс", False, False, [], ["Курьер: Может, когда-нибудь сходим вместе на охоту?",
+                                         "Санни Смайлс: Может быть, когда разберусь с гекконами."], "none", None),
+    ("Санни Смайлс", False, True, [], ["Курьер: Подожди меня здесь, я быстро.",
+                                        "Санни Смайлс: Ладно, буду тут. Не задерживайся."], "stop", None),
+    ("Чет", True, False, [], ["Курьер: Чет, покажи, что у тебя есть на продажу.",
+                               "Чет: Смотри, только руками ничего не трогай."], "trade", None),
+    ("Джо Кобб", False, False, [], ["Курьер: Убирайся из города, урод.",
+                                     "Джо Кобб: Ну всё, ты сам напросился! Сейчас я тебя взорву!"], "attack", None),
+    ("Труди", True, False, [], ["Курьер: Ты на меня злишься?",
+                                 "Труди: Злюсь, конечно, но драться я с тобой не буду."], "none", None),
+    ("Ринго", False, False, [], ["Курьер: Я разобрался с Подрывниками.",
+                                  "Ринго: Спасибо! Вот, держи сотню крышек, ты заслужил."], "give_caps", (0, 100)),
+    # The conversation from the game: the price was agreed several lines before the hand-over.
+    ("Забей-Пит", False, False, [DYNAMITE], [
+        "Курьер: Назови свою цену.",
+        "Забей-Пит: За такие услуги и за риск мне нужно пятьсот крышек.",
+        "Курьер: Договорились, по рукам.",
+        "Забей-Пит: Вот это правильный разговор, парень. Выкладывай свои крышки.",
+        "Курьер: Ну так, давай.",
+        "Забей-Пит: Держи, парень, вот тебе три связки динамита, как и обещали."], "sell", (3, 500)),
+    ("Забей-Пит", False, False, [DYNAMITE], [
+        "Курьер: Продай мне динамит.",
+        "Забей-Пит: Расскажи мне честно, какой у тебя план, прежде чем я решу."], "none", None),
+    ("Забей-Пит", False, False, [DYNAMITE], [
+        "Курьер: Пит, дай пару шашек, против Подрывников.",
+        "Забей-Пит: Ладно, бери две, бесплатно. Город защищать надо."], "give_item", (2, 0)),
+]
+
+
+async def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    picker = ActionPicker(load_config(Path(__file__).resolve().parents[1] / "config.yaml").llm)
+    wrong = 0
+    for name, merchant, following, goods, conversation, expected, numbers in CASES:
+        actions = available_actions({}, merchant, following, goods)
+        started = time.perf_counter()
+        choice = await picker.pick({"name": name}, "Курьер", conversation, actions, goods)
+        ok = choice.action == expected and (numbers is None or (
+            (numbers[0] == 0 or choice.count == numbers[0]) and (numbers[1] == 0 or choice.amount == numbers[1])))
+        wrong += not ok
+        print(f"{'OK ' if ok else 'BAD'} {time.perf_counter() - started:4.1f}s {name}: {choice.describe()}"
+              f"  (expected {expected}{f' {numbers}' if numbers else ''})  | {conversation[-1]}")
+    print(f"{len(CASES) - wrong}/{len(CASES)} right")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

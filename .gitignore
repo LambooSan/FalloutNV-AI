@@ -1,0 +1,20 @@
+# Reference material only: closed-license, never part of this project
+SkyrimNet-GamePlugin/
+
+# Third-party sources fetched locally
+plugin/external/xNVSE/
+
+# Build output
+plugin/build/
+
+# Python
+companion/.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# Index built from the player's game files
+companion/cache/
+
+# Local settings (may contain API keys)
+companion/config.yaml

@@ -1,0 +1,424 @@
+// FNVAI: xNVSE plugin that lets NPCs talk through a language model.
+//
+// The plugin itself stays thin: it reads game state, forwards it to the
+// companion process (see companion/), and shows what comes back. All model,
+// memory and voice work happens in the companion.
+
+#include "Bridge.h"
+#include "GameContext.h"
+
+#include "CommandTable.h"
+#include "GameAPI.h"
+#include "GameObjects.h"
+#include "GameOSDepend.h"
+#include "GameUI.h"
+#include "ParamInfos.h"
+#include "PluginAPI.h"
+
+#include <filesystem>
+
+IDebugLog gLog("FNVAI.log");
+
+namespace
+{
+	constexpr UInt32 kPluginVersion = 1;
+	constexpr int kProtocolVersion = 1;
+
+	// Development opcode range from the xNVSE example. A real range must be
+	// requested from the xNVSE team before the first public release.
+	constexpr UInt32 kOpcodeBase = 0x2000;
+
+	PluginHandle g_pluginHandle = kPluginHandle_Invalid;
+	NVSEMessagingInterface* g_messaging = nullptr;
+	NVSEScriptInterface* g_script = nullptr;
+	NVSEConsoleInterface* g_console = nullptr;
+
+	fnvai::Bridge g_bridge;
+	std::string g_host = "127.0.0.1";
+	UInt16 g_port = 8765;
+	UInt32 g_nextRequestId = 1;
+
+	// Push-to-talk key as an xNVSE/DirectInput key code (same numbering as
+	// IsKeyPressed and MCM): keyboard DIK_* scan codes, mouse buttons from 256
+	// (256 left, 257 right, 258 middle, 259 Mouse4, 260 Mouse5).
+	// The game owns the mouse through DirectInput, so Windows' GetAsyncKeyState
+	// does not see held mouse buttons; xNVSE's DirectInput hook does.
+	UInt32 g_pushToTalkKey = 48;  // B
+	bool g_pushToTalkHeld = false;
+
+	// Actors within this distance are reported with every line; the companion decides
+	// who actually hears it. Game units: 1000 is about 14 m.
+	float g_scanRadius = 2000.0f;
+	constexpr UInt32 kMaxNearby = 12;
+	Cmd_Eval g_isKeyPressed = nullptr;
+	constexpr UInt32 kKeyFlag_RawState = 1 << 1;  // physical state, even if a script disabled the key
+
+	// Settings live next to the DLL in Data\NVSE\Plugins\FNVAI.ini.
+	void LoadSettings()
+	{
+		HMODULE self = nullptr;
+		GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCSTR>(&LoadSettings), &self);
+		char dllPath[MAX_PATH];
+		GetModuleFileNameA(self, dllPath, MAX_PATH);
+		const std::string ini = std::filesystem::path(dllPath).replace_extension(".ini").string();
+
+		char host[64];
+		GetPrivateProfileStringA("Companion", "Host", g_host.c_str(), host, sizeof(host), ini.c_str());
+		g_host = host;
+		g_port = static_cast<UInt16>(GetPrivateProfileIntA("Companion", "Port", g_port, ini.c_str()));
+		fnvai::SetGameCodePage(GetPrivateProfileIntA("Game", "CodePage", 1251, ini.c_str()));
+		g_pushToTalkKey = GetPrivateProfileIntA("Voice", "PushToTalkKey", g_pushToTalkKey, ini.c_str());
+		g_scanRadius = static_cast<float>(GetPrivateProfileIntA("Conversation", "ScanRadius",
+			static_cast<int>(g_scanRadius), ini.c_str()));
+
+		_MESSAGE("settings: %s, companion at %s:%u, push-to-talk key %u",
+			ini.c_str(), g_host.c_str(), g_port, g_pushToTalkKey);
+	}
+
+	// The game window, so the companion can capture exactly that area for NPC vision.
+	UInt32 GameWindow()
+	{
+		return (g_osGlobals && *g_osGlobals) ? reinterpret_cast<UInt32>((*g_osGlobals)->window) : 0;
+	}
+
+	bool GameHasFocus()
+	{
+		DWORD processId = 0;
+		GetWindowThreadProcessId(GetForegroundWindow(), &processId);
+		return processId == GetCurrentProcessId();
+	}
+
+	// The companion records the microphone itself; the plugin only says when
+	// the key goes down (and who the player is looking at) and when it goes up.
+	bool IsGameKeyDown(UInt32 key)
+	{
+		double result = 0;
+		g_isKeyPressed(nullptr, reinterpret_cast<void*>(key), reinterpret_cast<void*>(kKeyFlag_RawState), &result);
+		return result != 0;
+	}
+
+	void PollPushToTalk()
+	{
+		if (!g_pushToTalkKey || !g_isKeyPressed)
+			return;
+		const bool down = IsGameKeyDown(g_pushToTalkKey)
+			&& GameHasFocus() && !ConsoleManager::GetSingleton()->IsConsoleOpen();
+		if (down == g_pushToTalkHeld)
+			return;
+		g_pushToTalkHeld = down;
+		_MESSAGE("push-to-talk %s", down ? "down" : "up");
+
+		if (!down)
+		{
+			g_bridge.Send({{"type", "ptt_stop"}});
+			return;
+		}
+
+		// The crosshair target may be null: the companion then picks someone nearby
+		// (by name if the player says one, otherwise whoever is closest and facing them).
+		if (!g_bridge.Send({
+				{"type", "ptt_start"},
+				{"request_id", g_nextRequestId++},
+				{"npc", fnvai::DescribeActor(InterfaceManager::GetSingleton()->crosshairRef)},
+				{"nearby", fnvai::NearbyActors(g_scanRadius, kMaxNearby)},
+				{"player", fnvai::DescribePlayer()},
+				{"quests", fnvai::QuestStates()},
+				{"window", GameWindow()},
+			}))
+		{
+			Console_Print("FNVAI: companion is not running (expected at %s:%u)", g_host.c_str(), g_port);
+			g_pushToTalkHeld = false;
+		}
+	}
+
+	// The game's Data folder as UTF-8; the companion reads the master files there.
+	std::string DataDirUtf8()
+	{
+		wchar_t exePath[MAX_PATH];
+		GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+		const std::u8string dataDir = (std::filesystem::path(exePath).parent_path() / L"Data").u8string();
+		return {dataDir.begin(), dataDir.end()};
+	}
+
+	// Shows an NPC line in the corner notification area and in the console.
+	void ShowLine(const std::string& speakerUtf8, const std::string& textUtf8)
+	{
+		const std::string line = fnvai::FromUtf8(speakerUtf8 + ": " + textUtf8);
+		Console_Print("%s", line.c_str());
+		QueueUIMessage(line.c_str(), 0, nullptr, nullptr, 6.0f, false);
+	}
+
+	// --- NPC actions --------------------------------------------------------------------------
+	// The companion only names an action from this fixed list (plus a number); the script lines
+	// themselves live here, so a model can never run arbitrary console commands.
+	constexpr const char* kFollowPlayerPackage = "00119230";  // DefaultFollowPlayerClose, FalloutNV.esm
+	constexpr UInt32 kCaps = 0x0000000F;
+	constexpr int kMaxCaps = 5000;      // per action: a model can't drain or flood the player's wallet
+	constexpr int kMaxItemCount = 20;   // per action
+
+	bool Run(const char* line, TESObjectREFR* subject)
+	{
+		const bool ok = g_console && g_console->RunScriptLine2(line, subject, true);
+		_MESSAGE("action line '%s' on %08X: %s", line, subject ? subject->refID : 0, ok ? "ok" : "FAILED");
+		return ok;
+	}
+
+	bool MoveCaps(TESObjectREFR* from, TESObjectREFR* to, int amount)
+	{
+		char line[64];
+		sprintf_s(line, "RemoveItem %08X %d", kCaps, amount);
+		if (!Run(line, from))
+			return false;
+		sprintf_s(line, "AddItem %08X %d", kCaps, amount);
+		return Run(line, to);
+	}
+
+	// Hands `count` of `item` from the NPC to the player. Taken from the NPC's inventory as far as
+	// it goes; the rest comes from the stash the lore says they have (e.g. Easy Pete's dynamite).
+	bool HandOver(TESObjectREFR* npc, TESForm* item, int count)
+	{
+		char line[64];
+		const int carried = (std::min)(count, fnvai::ItemCount(npc, item->refID));
+		if (carried > 0)
+		{
+			sprintf_s(line, "RemoveItem %08X %d", item->refID, carried);
+			Run(line, npc);
+		}
+		sprintf_s(line, "AddItem %08X %d", item->refID, count);
+		return Run(line, PlayerCharacter::GetSingleton());
+	}
+
+	void ReportAction(const fnvai::json& message, bool ok, const char* reason = "")
+	{
+		g_bridge.Send({
+			{"type", "action_result"},
+			{"ref_id", message.value("ref_id", 0u)},
+			{"action", message.value("action", "")},
+			{"ok", ok},
+			{"reason", reason},
+		});
+	}
+
+	void RunAction(const fnvai::json& message)
+	{
+		const std::string action = message.value("action", "");
+		TESObjectREFR* npc = fnvai::LivingActor(message.value("ref_id", 0u));
+		if (!npc)
+		{
+			_WARNING("action %s: %08X is not a living actor", action.c_str(), message.value("ref_id", 0u));
+			return;
+		}
+		TESObjectREFR* player = PlayerCharacter::GetSingleton();
+		const int amount = (std::max)(0, (std::min)(message.value("amount", 0), kMaxCaps));
+		const int count = (std::max)(1, (std::min)(message.value("count", 1), kMaxItemCount));
+		TESForm* item = fnvai::FormByKey(message.value("item", fnvai::json()));
+		const bool needsItem = action == "sell" || action == "give_item";
+		if (needsItem && !fnvai::IsInventoryItem(item))
+		{
+			_WARNING("action %s: item is not an inventory object", action.c_str());
+			return ReportAction(message, false, "no_such_item");
+		}
+
+		if (action == "follow")
+		{
+			Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc);
+		}
+		else if (action == "stop")
+		{
+			Run("StopCombat", npc);
+			Run("RemoveScriptPackage", npc);
+			Run("EvaluatePackage", npc);
+		}
+		else if (action == "attack")
+		{
+			Run("StartCombat player", npc);
+		}
+		else if (action == "trade")
+		{
+			Run("ShowBarterMenu", npc);
+		}
+		else if (action == "give_caps")
+		{
+			const int given = (std::min)(amount, fnvai::ItemCount(npc, kCaps));
+			if (given <= 0)
+				return ReportAction(message, false, "npc_has_no_caps");
+			ReportAction(message, MoveCaps(npc, player, given));
+		}
+		else if (action == "take_caps")
+		{
+			if (amount <= 0)
+				return;
+			if (fnvai::ItemCount(player, kCaps) < amount)
+				return ReportAction(message, false, "player_lacks_caps");
+			ReportAction(message, MoveCaps(player, npc, amount));
+		}
+		else if (action == "sell")
+		{
+			if (amount > 0 && fnvai::ItemCount(player, kCaps) < amount)
+				return ReportAction(message, false, "player_lacks_caps");
+			if (amount > 0 && !MoveCaps(player, npc, amount))
+				return ReportAction(message, false, "failed");
+			ReportAction(message, HandOver(npc, item, count));
+		}
+		else if (action == "give_item")
+		{
+			ReportAction(message, HandOver(npc, item, count));
+		}
+		else
+		{
+			_WARNING("unknown action '%s'", action.c_str());
+		}
+	}
+
+	// Called every frame on the game thread: handles whatever the companion sent.
+	void ProcessIncoming()
+	{
+		for (const fnvai::json& message : g_bridge.TakeIncoming())
+		{
+			const std::string type = message.value("type", "");
+			if (type == "npc_say")
+			{
+				ShowLine(message.value("speaker", "?"), message.value("text", ""));
+			}
+			else if (type == "player_said")
+			{
+				// Console only: corner notifications play one at a time, and the
+				// NPC's answer should not wait behind the player's own words.
+				const std::string text = fnvai::FromUtf8("> " + message.value("text", ""));
+				Console_Print("%s", text.c_str());
+			}
+			else if (type == "npc_action")
+			{
+				RunAction(message);
+			}
+			else if (type == "watch_quests")
+			{
+				fnvai::WatchQuests(message.value("quests", fnvai::json::array()));
+			}
+			else if (type == "notice")
+			{
+				const std::string text = fnvai::FromUtf8(message.value("text", ""));
+				QueueUIMessage(text.c_str(), 0, nullptr, nullptr, 2.0f, false);
+			}
+			else if (type == "error")
+			{
+				const std::string text = fnvai::FromUtf8("FNVAI: " + message.value("text", "unknown error"));
+				Console_Print("%s", text.c_str());
+				_WARNING("companion error: %s", message.value("text", "").c_str());
+			}
+		}
+	}
+
+	void MessageHandler(NVSEMessagingInterface::Message* msg)
+	{
+		switch (msg->type)
+		{
+		case NVSEMessagingInterface::kMessage_DeferredInit:
+			// Game data is loaded now, so localized names can be read.
+			g_bridge.SetHello({
+				{"type", "hello"},
+				{"protocol", kProtocolVersion},
+				{"plugin_version", kPluginVersion},
+				{"language_probe", fnvai::LanguageProbe()},
+				{"data_dir", DataDirUtf8()},
+			});
+			g_bridge.Start(g_host, g_port);
+			break;
+		case NVSEMessagingInterface::kMessage_PostLoadGame:
+			g_bridge.Send({{"type", "game_loaded"}, {"player", fnvai::DescribePlayer()}});
+			break;
+		case NVSEMessagingInterface::kMessage_MainGameLoop:
+			PollPushToTalk();
+			ProcessIncoming();
+			break;
+		case NVSEMessagingInterface::kMessage_ExitGame:
+			g_bridge.Stop();
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+// AISay "text"
+// Says something to an NPC. Targets the reference it is called on (e.g. the
+// one selected in the console), otherwise whoever is under the crosshair.
+bool Cmd_AISay_Execute(COMMAND_ARGS)
+{
+	*result = 0;
+	char text[0x400]{};
+	if (!g_script->ExtractArgsEx(EXTRACT_ARGS_EX, &text))
+		return true;
+
+	TESObjectREFR* target = thisObj;
+	if (!target)
+		target = InterfaceManager::GetSingleton()->crosshairRef;
+
+	const bool sent = g_bridge.Send({
+		{"type", "player_say"},
+		{"request_id", g_nextRequestId++},
+		{"text", fnvai::ToUtf8(text)},
+		{"npc", fnvai::DescribeActor(target)},  // may be null: the companion picks someone nearby
+		{"nearby", fnvai::NearbyActors(g_scanRadius, kMaxNearby)},
+		{"player", fnvai::DescribePlayer()},
+		{"quests", fnvai::QuestStates()},
+		{"window", GameWindow()},
+	});
+	if (!sent)
+		Console_Print("FNVAI: companion is not running (expected at %s:%u)", g_host.c_str(), g_port);
+
+	*result = sent ? 1 : 0;
+	return true;
+}
+
+DEFINE_COMMAND_PLUGIN(AISay, "Says something to an NPC through the AI companion", false, kParams_OneString)
+
+bool NVSEPlugin_Query(const NVSEInterface* nvse, PluginInfo* info)
+{
+	info->infoVersion = PluginInfo::kInfoVersion;
+	info->name = "FNVAI";
+	info->version = kPluginVersion;
+
+	if (nvse->isEditor)
+		return false;  // runtime only; the GECK does not need this plugin
+	if (nvse->nvseVersion < PACKED_NVSE_VERSION)
+	{
+		_ERROR("xNVSE too old (got %08X, need %08X)", nvse->nvseVersion, PACKED_NVSE_VERSION);
+		return false;
+	}
+	if (nvse->runtimeVersion < RUNTIME_VERSION_1_4_0_525 || nvse->isNogore)
+	{
+		_ERROR("unsupported game runtime %08X", nvse->runtimeVersion);
+		return false;
+	}
+	return true;
+}
+
+bool NVSEPlugin_Load(NVSEInterface* nvse)
+{
+	_MESSAGE("FNVAI %u loading", kPluginVersion);
+
+	g_pluginHandle = nvse->GetPluginHandle();
+	g_script = static_cast<NVSEScriptInterface*>(nvse->QueryInterface(kInterface_Script));
+	g_messaging = static_cast<NVSEMessagingInterface*>(nvse->QueryInterface(kInterface_Messaging));
+	g_messaging->RegisterListener(g_pluginHandle, "NVSE", MessageHandler);
+
+	LoadSettings();
+
+	auto* commands = static_cast<NVSECommandTableInterface*>(nvse->QueryInterface(kInterface_CommandTable));
+	auto evalOf = [commands](const char* name) -> Cmd_Eval {
+		const CommandInfo* info = commands ? commands->GetByName(name) : nullptr;
+		if (!info || !info->eval)
+			_ERROR("%s not found", name);
+		return info ? info->eval : nullptr;
+	};
+	g_isKeyPressed = evalOf("IsKeyPressed");
+	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"));
+	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"));
+	g_console = static_cast<NVSEConsoleInterface*>(nvse->QueryInterface(kInterface_Console));
+
+	nvse->SetOpcodeBase(kOpcodeBase);
+	/*2000*/ nvse->RegisterCommand(&kCommandInfo_AISay);
+	return true;
+}
