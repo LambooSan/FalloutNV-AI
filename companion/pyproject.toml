@@ -5,6 +5,7 @@ description = "Companion process for the FNVAI Fallout: New Vegas mod: LLM dialo
 requires-python = ">=3.11"
 dependencies = [
     "openai>=1.40",
+    "httpx>=0.27",  # LM Studio / Bionic model management API
     "pyyaml>=6.0",
     "numpy>=1.26",
     "sounddevice>=0.4",

@@ -28,6 +28,11 @@ llm:
   # Thinking models (Gemma 4, Qwen 3, ...) otherwise burn seconds and the whole max_tokens on hidden
   # reasoning before the first word. "none" turns it off; leave empty if a server rejects the parameter.
   reasoning_effort: none
+  # LM Studio / Bionic only: load the model with this context at start and reload it whenever the server
+  # unloaded it (idle timeout) or loaded it with its own default (262k tokens for Gemma 4 = slow).
+  autoload: true
+  context_length: 8192
+  unload_other_models: true        # free GPU memory used by other chat models on that server
 
 voice:
   enabled: true

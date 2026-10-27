@@ -10,11 +10,25 @@ from .config import load_config
 from .dialogue import Dialogue
 from .llm import create_model
 from .lore import Lore
+from .model_loader import ModelLoader, server_root
 from .server import serve
 from .speech import Player, Speech
 from .tts import XttsEngine
 from .vision import FrameGrabber, Sight, VisionModel
 from .voice import VoiceInput
+
+
+def model_loaders(config, args) -> list[ModelLoader]:
+    """One loader per LM Studio-style server, keeping the dialogue (and vision) model loaded."""
+    llm = config.llm
+    if args.mock or llm.provider != "openai_compatible" or not llm.autoload:
+        return []
+    servers: dict[str, list[str]] = {server_root(llm.base_url): [llm.model]}
+    vision = config.vision
+    if vision.enabled and not args.no_vision and vision.model:
+        servers.setdefault(server_root(vision.base_url or llm.base_url), []).append(vision.model)
+    return [ModelLoader(root, models, llm.context_length, llm.unload_other_models)
+            for root, models in servers.items()]
 
 
 def main() -> None:
@@ -53,7 +67,7 @@ def main() -> None:
     if config.actions_enabled and not args.mock:
         actions = Actions(ActionPicker(config.llm))
     try:
-        asyncio.run(serve(config, dialogue, voice, speech, sight, actions))
+        asyncio.run(serve(config, dialogue, voice, speech, sight, actions, model_loaders(config, args)))
     except KeyboardInterrupt:
         pass
     finally:

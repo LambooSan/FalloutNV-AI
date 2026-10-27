@@ -26,6 +26,11 @@ class LLMConfig:
     timeout_seconds: float = 60
     # "none" turns off hidden reasoning on thinking models; empty = don't send the parameter.
     reasoning_effort: str = ""
+    # LM Studio / Bionic: load the model (and the vision model) with this context, and reload it if the
+    # server unloaded it or loaded it with its own default. Ignored by other servers.
+    autoload: bool = True
+    context_length: int = 8192
+    unload_other_models: bool = True  # free GPU memory taken by other chat models on that server
 
     @property
     def api_key(self) -> str:

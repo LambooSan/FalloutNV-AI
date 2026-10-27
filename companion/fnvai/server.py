@@ -19,6 +19,7 @@ from .dialogue import Dialogue
 from .esm import FormIndex
 from .language import detect_language
 from .lore import parse_quest_states
+from .model_loader import ModelLoader
 from .speech import Speech
 from .vision import Sight
 from .voice import VoiceInput
@@ -56,7 +57,8 @@ class GameSession:
 
     def __init__(self, config: Config, dialogue: Dialogue, voice: VoiceInput | None,
                  writer: asyncio.StreamWriter, speech: Speech | None = None, sight: Sight | None = None,
-                 actions: Actions | None = None):
+                 actions: Actions | None = None, loaders: list[ModelLoader] | None = None):
+        self._loaders = loaders or []
         self._config = config
         self._dialogue = dialogue
         self._voice = voice
@@ -206,6 +208,8 @@ class GameSession:
         log.info("player -> %s: %s (heard by %s)", npc.get("name"), text,
                  ", ".join(a.get("name") or "?" for a in scene.audience[1:]) or "nobody else")
         sight = await self._what_is_seen(looking)
+        for loader in self._loaders:  # the server may have unloaded the model after idling
+            await loader.ensure()
         try:
             answer = await self._dialogue.reply(npc, player, text, self.language, quests, scene.audience, sight)
         except Exception as error:  # the game must always get an answer
@@ -293,11 +297,12 @@ class GameSession:
 
 
 async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = None,
-                speech: Speech | None = None, sight: Sight | None = None, actions: Actions | None = None) -> None:
+                speech: Speech | None = None, sight: Sight | None = None, actions: Actions | None = None,
+                loaders: list[ModelLoader] | None = None) -> None:
     async def on_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         log.info("connection from %s", peer)
-        session = GameSession(config, dialogue, voice, writer, speech, sight, actions)
+        session = GameSession(config, dialogue, voice, writer, speech, sight, actions, loaders)
         tasks: set[asyncio.Task] = set()
         try:
             while line := await reader.readline():
@@ -321,6 +326,8 @@ async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = N
     server = await asyncio.start_server(on_connect, config.server.host, config.server.port)
     log.info("listening on %s:%s", config.server.host, config.server.port)
     # Models load in the background: text replies work while they warm up.
+    for loader in loaders or []:
+        asyncio.create_task(loader.ensure(force=True))
     if voice is not None:
         asyncio.create_task(voice.load())
     if speech is not None:
