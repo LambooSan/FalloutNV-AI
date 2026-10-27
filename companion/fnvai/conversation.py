@@ -82,7 +82,9 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
                 partner_ref: int | None = None) -> Scene:
     """`can_talk(actor)` filters out animals and other mute creatures. `partner_ref` is whoever
     the player was just talking to; without a crosshair target they stay the one who answers."""
-    nearby = [a for a in message.get("nearby") or [] if a.get("ref_id") and not a.get("in_combat")]
+    # NPCs the game flags as in combat still answer when spoken to (the player may be shooting up
+    # their shop); they just don't chime into other people's conversations.
+    nearby = [a for a in message.get("nearby") or [] if a.get("ref_id")]
     talkers = [a for a in nearby if can_talk(a)]
     named = _unique_names(nearby)
 
@@ -103,11 +105,13 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
         return Scene(None)
 
     audience = [target] + [a for a in talkers if a["ref_id"] != target["ref_id"] and hears(a, config)]
-    mentioned = [a for a in audience[1:] if a.get("name") in named and mentions(a["name"], text)]
+    mentioned = [a for a in audience[1:] if a.get("name") in named and not a.get("in_combat")
+                 and mentions(a["name"], text)]
     return Scene(target, audience, mentioned)
 
 
 def mentioned_in(text: str, scene: Scene) -> list[dict]:
-    """Bystanders named in `text` (e.g. the NPC's reply), excluding the target."""
+    """Bystanders named in `text` (e.g. the NPC's reply), excluding the target and anyone fighting."""
     named = _unique_names(scene.audience)
-    return [a for a in scene.audience[1:] if a.get("name") in named and mentions(a["name"], text)]
+    return [a for a in scene.audience[1:] if a.get("name") in named and not a.get("in_combat")
+            and mentions(a["name"], text)]

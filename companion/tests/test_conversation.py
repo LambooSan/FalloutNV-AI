@@ -78,8 +78,12 @@ def test_mentioned_bystanders_but_not_generic_names():
     assert [a["name"] for a in mentioned_in("Спроси у Труди, она знает", scene)] == ["Труди"]
 
 
-def test_npcs_in_combat_are_left_out():
+def test_npc_in_combat_answers_when_spoken_to_but_does_not_chime_in():
+    angry_chet = actor(3, "Чет", 200, in_combat=True)  # the player is shooting up his shop
+    scene = build_scene({"npc": None, "nearby": [angry_chet]}, "Что ты мне сделаешь?", CONFIG, talks)
+    assert scene.target is angry_chet
+
     sunny = actor(1, "Санни Смайлс", 150)
     fighting = actor(2, "Труди", 300, in_combat=True)
-    scene = build_scene({"npc": sunny, "nearby": [sunny, fighting]}, "Труди?", CONFIG, talks)
-    assert [a["name"] for a in scene.audience] == ["Санни Смайлс"]
+    scene = build_scene({"npc": sunny, "nearby": [sunny, fighting]}, "А Труди что думает?", CONFIG, talks)
+    assert scene.mentioned == []
