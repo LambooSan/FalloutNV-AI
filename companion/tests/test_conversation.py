@@ -55,6 +55,16 @@ def test_without_crosshair_the_closest_facing_npc_answers():
     assert scene.target is trudy
 
 
+def test_last_partner_keeps_answering_without_crosshair_or_line_of_sight():
+    chet = actor(3, "Чет", 900, sees=False)  # behind the counter while the player jumps on the fridges
+    trudy = actor(2, "Труди", 400)
+    message = {"npc": None, "nearby": [trudy, chet]}
+    assert build_scene(message, "Ну давай, зови всех", CONFIG, talks, partner_ref=3).target is chet
+    assert build_scene(message, "Ну давай, зови всех", CONFIG, talks).target is trudy  # no partner: closest facing
+    far = actor(3, "Чет", 1500, sees=False)
+    assert build_scene({"npc": None, "nearby": [far]}, "Эй", CONFIG, talks, partner_ref=3).target is None
+
+
 def test_nobody_to_talk_to():
     assert build_scene({"npc": None, "nearby": [actor(1, "Труди", 1500)]}, "Эй", CONFIG, talks).target is None
 

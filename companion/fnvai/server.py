@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from pathlib import Path
 
 from . import PROTOCOL_VERSION
@@ -62,6 +63,7 @@ class GameSession:
         self._actions = actions
         self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
         self._pending_actions: dict[int, tuple] = {}  # ref -> (Choice, player name), until the plugin reports back
+        self._partner: tuple[int, float] | None = None  # (ref, time) of the last NPC the player talked to
         self._writer = writer
         self._write_lock = asyncio.Lock()
         self._push_to_talk: dict | None = None  # the ptt_start message while the key is held
@@ -178,10 +180,17 @@ class GameSession:
             return
         if looking is None and self._sight is not None:
             looking = asyncio.create_task(self._sight.look(message))
-        scene = build_scene(message, text, self._config.conversation, self._can_talk)
+        conversation = self._config.conversation
+        partner = None
+        if self._partner and time.monotonic() - self._partner[1] <= conversation.keep_partner_seconds:
+            partner = self._partner[0]
+        scene = build_scene(message, text, conversation, self._can_talk, partner)
         if scene.target is None:
             if looking is not None:
                 looking.cancel()
+            log.info("nobody to answer %r; nearby: %s", text, ", ".join(
+                f"{a.get('name')} {a.get('distance')}u{' sees' if a.get('sees_player') else ''}"
+                f"{' fighting' if a.get('in_combat') else ''}" for a in message.get("nearby") or []) or "none")
             crosshair = message.get("npc") or {}
             if crosshair.get("ref_id"):  # looking at a dog and nobody else around to answer
                 await self.notice("mute", name=crosshair.get("name") or "?")
@@ -189,6 +198,7 @@ class GameSession:
                 await self.notice("nobody")
             return
         npc, player = scene.target, message.get("player")
+        self._partner = (npc["ref_id"], time.monotonic())
         quests = parse_quest_states(message.get("quests"))
         log.info("player -> %s: %s (heard by %s)", npc.get("name"), text,
                  ", ".join(a.get("name") or "?" for a in scene.audience[1:]) or "nobody else")

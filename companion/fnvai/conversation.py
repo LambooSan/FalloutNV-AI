@@ -23,6 +23,7 @@ class ConversationConfig:
     close_radius: int = 250      # heard at this distance even without line of sight (other side of a wall)
     talk_radius: int = 700       # nobody under the crosshair: talk to the closest NPC within this
     interjections: bool = True   # NPCs mentioned by name may join in
+    keep_partner_seconds: int = 90  # nobody under the crosshair: keep talking to the last partner this long
 
 
 @dataclass
@@ -77,8 +78,10 @@ def hears(actor: dict, config: ConversationConfig) -> bool:
     return distance <= config.close_radius or (distance <= config.hearing_radius and actor.get("sees_player"))
 
 
-def build_scene(message: dict, text: str, config: ConversationConfig, can_talk) -> Scene:
-    """`can_talk(actor)` filters out animals and other mute creatures."""
+def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
+                partner_ref: int | None = None) -> Scene:
+    """`can_talk(actor)` filters out animals and other mute creatures. `partner_ref` is whoever
+    the player was just talking to; without a crosshair target they stay the one who answers."""
     nearby = [a for a in message.get("nearby") or [] if a.get("ref_id") and not a.get("in_combat")]
     talkers = [a for a in nearby if can_talk(a)]
     named = _unique_names(nearby)
@@ -88,6 +91,11 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk) 
     called = next((a for a in talkers if a.get("name") in named and mentions(a["name"], text, only_start=True)), None)
     if called is not None:
         target = called
+    if target is None and partner_ref is not None:
+        # Mid-conversation the player looks away, walks around, jumps on the furniture: the person
+        # they were talking to is still the one listening, even without line of sight.
+        target = next((a for a in talkers if a["ref_id"] == partner_ref
+                       and a.get("distance", 1e9) <= config.hearing_radius), None)
     if target is None:
         facing = [a for a in talkers if a.get("distance", 1e9) <= config.talk_radius and a.get("sees_player")]
         target = facing[0] if facing else None  # nearby is sorted by distance

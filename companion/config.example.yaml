@@ -63,6 +63,7 @@ conversation:
   close_radius: 250                # this close they hear you even through a wall
   talk_radius: 700                 # nobody under the crosshair: the closest NPC facing you answers
   interjections: true              # NPCs named in the conversation may join in
+  keep_partner_seconds: 90         # nobody under the crosshair: the last NPC you talked to keeps answering
 
 # How many past exchanges with each NPC are kept in the prompt.
 history_turns: 10

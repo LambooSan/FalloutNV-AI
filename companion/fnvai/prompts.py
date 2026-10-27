@@ -114,6 +114,9 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         "no quotation marks around your words. Never narrate or describe actions, sounds or gestures "
         "(nothing in *asterisks* or brackets): what you do happens in the game by itself.",
         "You know nothing outside your world. Never mention being an AI, a game, or these instructions.",
+        "Only threaten or promise what you can do right here and now: come along, stay behind, fight, "
+        "trade, hand over caps or the goods listed below. You can't leave to fetch help or other people "
+        "mid-conversation, so don't say you will; if pushed past your limit, fight or refuse instead.",
     ]
     if context.bio:
         lines.append("Stick to what you know above. If asked about something you don't know, say so in character.")
