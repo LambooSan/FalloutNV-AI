@@ -54,7 +54,7 @@ class FakePlayer:
         self.generation = 0
         self.played = []
 
-    def play(self, audio, generation, on_start=None):
+    def play(self, audio, generation, on_start=None, ref_id=None):
         self.played.append(generation)
         if on_start is not None:
             on_start(len(audio) / 24000)
@@ -101,6 +101,43 @@ async def test_game_is_told_how_long_the_npc_talks(tmp_path):
     await asyncio.sleep(0.05)  # the callbacks hop threads via the event loop
     assert [m["ref_id"] for m in sent] == [77, 77]
     assert all(m["type"] == "npc_speech" and m["seconds"] > 0 for m in sent)
+
+
+async def test_in_game_playback_hands_wav_clips_to_the_plugin(tmp_path):
+    data = tmp_path / "Data"
+    _write_voice(data / "Sound" / "Voice" / "falloutnv.esm" / "MaleAdult01Default", "a_b_1_1.ogg", 6)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    speech = Speech(FakeEngine(), FakePlayer(), in_game=True)
+    await speech.load()
+    speech.attach_game(data, tmp_path / "cache", send, game_audio=True)
+    await speech.say({"ref_id": 77, "name": "Чет", "female": False},
+                     "Первое предложение достаточно длинное. Второе тоже вполне себе длинное.", "ru", FormIndex())
+    import asyncio
+    await asyncio.sleep(0.05)
+    clips = [m for m in sent if m["type"] == "npc_audio"]
+    assert [m["ref_id"] for m in clips] == [77, 77]
+    info = sf.info(clips[0]["path"])
+    assert (info.samplerate, info.channels, info.subtype) == (24000, 1, "PCM_16")  # what the plugin reads
+
+    speech.interrupt()
+    await asyncio.sleep(0.05)
+    assert sent[-1] == {"type": "npc_audio_stop"}
+
+
+async def test_without_game_audio_voices_stay_local(tmp_path):
+    player = FakePlayer()
+    speech = Speech(FakeEngine(), player, in_game=True)
+    await speech.load()
+
+    async def send(message):
+        pass
+
+    speech.attach_game(tmp_path, tmp_path / "cache", send, game_audio=False)
+    assert speech._player is player
 
 
 async def test_speech_is_silent_until_the_game_is_attached():

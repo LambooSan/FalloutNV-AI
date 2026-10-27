@@ -69,7 +69,8 @@ class TtsConfig:
     accept_coqui_license: bool = False
     device: str = "cuda"
     temperature: float = 0.7  # lower = steadier, higher = more expressive (and more glitches)
-    output_device: str = ""  # "" = system default sound output
+    output: str = "game"  # "game": played by the plugin at the NPC; "companion": this computer's speakers
+    output_device: str = ""  # "" = system default sound output (output: companion)
     volume: float = 1.0
 
 

@@ -34,6 +34,7 @@ list(TRANSFORM XNVSE_GAME_SOURCES PREPEND ${XNVSE_DIR}/nvse/nvse/)
 # --- The plugin ---------------------------------------------------------------
 add_library(FNVAI SHARED
     src/main.cpp
+    src/Audio.cpp
     src/Bridge.cpp
     src/GameContext.cpp
     src/exports.def
@@ -44,7 +45,7 @@ target_compile_definitions(FNVAI PRIVATE RUNTIME RUNTIME_VERSION=0x040020D0)
 # xNVSE sources expect its prefix header force-included everywhere.
 target_compile_options(FNVAI PRIVATE /FInvse/prefix.h /utf-8 /MP /permissive- /Zc:preprocessor-)
 set_source_files_properties(${XNVSE_GAME_SOURCES} PROPERTIES COMPILE_OPTIONS "/W0")
-target_link_libraries(FNVAI PRIVATE xnvse_common ws2_32)
+target_link_libraries(FNVAI PRIVATE xnvse_common ws2_32 xaudio2)
 
 install(TARGETS FNVAI RUNTIME DESTINATION "${FNV_DIR}/Data/NVSE/Plugins")
 install(FILES $<TARGET_PDB_FILE:FNVAI> DESTINATION "${FNV_DIR}/Data/NVSE/Plugins" OPTIONAL)

@@ -59,7 +59,8 @@ class Player:
         self._thread = threading.Thread(target=self._run, name="speech-player", daemon=True)
         self._thread.start()
 
-    def play(self, audio: np.ndarray, generation: int, on_start: Callable[[float], None] | None = None) -> None:
+    def play(self, audio: np.ndarray, generation: int, on_start: Callable[[float], None] | None = None,
+             ref_id: int | None = None) -> None:
         """Queues a clip; `on_start(seconds)` is called (on the player thread) as it starts playing."""
         self._queue.put((generation, audio, on_start))
 
@@ -87,10 +88,49 @@ class Player:
             sd.wait()
 
 
+class GamePlayer:
+    """Hands clips to the game plugin, which plays them at the speaking NPC: positioned, fading with
+    distance, at the game's voice volume, paused with the game. Clips go through a small ring of WAV
+    files in the cache; the plugin reads each one the moment it's announced."""
+
+    SLOTS = 32
+
+    def __init__(self, folder: Path, send: Callable[[dict], Awaitable[None]], volume: float = 1.0):
+        self._folder = folder
+        self._folder.mkdir(parents=True, exist_ok=True)
+        self._send = send
+        self._volume = volume
+        self._slot = 0
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    def play(self, audio: np.ndarray, generation: int, on_start: Callable[[float], None] | None = None,
+             ref_id: int | None = None) -> None:
+        import soundfile as sf
+
+        if generation != self._generation or ref_id is None:
+            return
+        path = self._folder / f"clip{self._slot % self.SLOTS:02d}.wav"
+        self._slot += 1
+        sf.write(path, np.clip(audio, -1, 1), OUTPUT_RATE, subtype="PCM_16")
+        asyncio.get_running_loop().create_task(self._send(
+            {"type": "npc_audio", "ref_id": ref_id, "path": str(path), "volume": self._volume}))
+
+    def stop(self) -> None:
+        self._generation += 1
+        asyncio.get_running_loop().create_task(self._send({"type": "npc_audio_stop"}))
+
+
 class Speech:
-    def __init__(self, engine, player: Player):
+    def __init__(self, engine, player: Player, in_game: bool = True):
+        """`in_game`: play voices through the game plugin when it can, instead of `player`."""
         self._engine = engine
-        self._player = player
+        self._local = player
+        self._player: Player | GamePlayer = player
+        self._in_game = in_game
         self._library: VoiceLibrary | None = None
         self.error: str | None = "still loading"
         # Tells the game an NPC is talking (so it can look at the player and gesture).
@@ -106,10 +146,18 @@ class Speech:
             log.error("speech unavailable: %s", error)
 
     def attach_game(self, data_dir: Path, cache_dir: Path,
-                    send: Callable[[dict], Awaitable[None]] | None = None) -> None:
+                    send: Callable[[dict], Awaitable[None]] | None = None, game_audio: bool = False) -> None:
+        """`game_audio`: the plugin can play voices in the game itself."""
         self._library = VoiceLibrary(data_dir, cache_dir)
         self._send = send
         self._loop = asyncio.get_running_loop()
+        if self._in_game and game_audio and send is not None:
+            self._player = GamePlayer(cache_dir / "speech", send, getattr(self._local, "_volume", 1.0))
+            log.info("NPC voices play in the game, positioned at the speaker")
+        else:
+            self._player = self._local
+            log.info("NPC voices play through this computer's sound output%s",
+                     "" if not self._in_game else " (the game plugin can't play audio)")
 
     def _speaking_callback(self, ref_id: int) -> Callable[[float], None] | None:
         if self._send is None or self._loop is None:
@@ -149,7 +197,10 @@ class Speech:
             log.warning("no voice for %s (%s)", npc.get("name"), voice)
             return
         generation = self._player.generation
-        on_start = self._speaking_callback(npc["ref_id"]) if "ref_id" in npc else None
+        # In-game playback starts the NPC's gestures itself, exactly when the clip starts.
+        on_start = None
+        if "ref_id" in npc and not isinstance(self._player, GamePlayer):
+            on_start = self._speaking_callback(npc["ref_id"])
         for chunk in split_sentences(text):
             if self._player.generation != generation:
                 return  # interrupted: don't keep synthesizing
@@ -158,4 +209,4 @@ class Speech:
             except Exception:
                 log.exception("speech synthesis failed for %r", chunk)
                 return
-            self._player.play(audio, generation, on_start)
+            self._player.play(audio, generation, on_start, npc.get("ref_id"))

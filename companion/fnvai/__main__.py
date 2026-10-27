@@ -59,7 +59,8 @@ def main() -> None:
     speech = None
     if config.tts.enabled and not args.no_tts:
         engine = XttsEngine(config.tts.device, config.tts.accept_coqui_license, config.tts.temperature)
-        speech = Speech(engine, Player(config.tts.output_device, config.tts.volume))
+        speech = Speech(engine, Player(config.tts.output_device, config.tts.volume),
+                        in_game=config.tts.output == "game")
     sight = None
     if config.vision.enabled and not args.no_vision and not args.mock:
         sight = Sight(FrameGrabber(), VisionModel(config.vision, config.llm), config.vision.wait_seconds)

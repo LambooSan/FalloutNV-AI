@@ -4,6 +4,7 @@
 // companion process (see companion/), and shows what comes back. All model,
 // memory and voice work happens in the companion.
 
+#include "Audio.h"
 #include "Bridge.h"
 #include "GameContext.h"
 
@@ -11,6 +12,7 @@
 #include "GameAPI.h"
 #include "GameObjects.h"
 #include "GameOSDepend.h"
+#include "GameSettings.h"
 #include "GameUI.h"
 #include "ParamInfos.h"
 #include "PluginAPI.h"
@@ -368,14 +370,13 @@ namespace
 	};
 	std::unordered_map<UInt32, Speaking> g_speaking;
 
-	void OnNpcSpeech(const fnvai::json& message)
+	void StartSpeaking(UInt32 refId, double seconds)
 	{
-		const UInt32 refId = message.value("ref_id", 0u);
 		TESObjectREFR* npc = fnvai::LivingActor(refId);
 		if (!npc)
 			return;
 		const ULONGLONG now = GetTickCount64();
-		const auto seconds = (std::max)(0.0, (std::min)(message.value("seconds", 0.0), 60.0));
+		seconds = (std::max)(0.0, (std::min)(seconds, 60.0));
 		auto [it, started] = g_speaking.try_emplace(refId);
 		Speaking& speaking = it->second;
 		speaking.until = (std::max)(speaking.until, now + static_cast<ULONGLONG>(seconds * 1000) + kLingerMs);
@@ -411,6 +412,67 @@ namespace
 		}
 	}
 
+	// --- NPC voices played in the game ---------------------------------------------------------
+	bool g_audioReady = false;
+	float g_gameVoiceVolume = 1.0f;
+	ULONGLONG g_volumeReadAt = 0;
+
+	// Menus during which the game world stands still, so a voice shouldn't keep going.
+	bool GamePaused()
+	{
+		for (UInt32 menu : {kMenuType_Start, kMenuType_Loading, kMenuType_Inventory, kMenuType_Stats,
+				kMenuType_Map, kMenuType_SleepWait, kMenuType_LevelUp, kMenuType_Tutorial, kMenuType_Book})
+		{
+			if (InterfaceManager::IsMenuVisible(menu))
+				return true;
+		}
+		return false;
+	}
+
+	float GameVoiceVolume()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (now - g_volumeReadAt > 2000)  // the player may move the sliders in the settings
+		{
+			double master = 1.0, voice = 1.0;
+			GetNumericIniSetting("fDefaultMasterVolume:Audio", &master);
+			GetNumericIniSetting("fDefaultVoiceVolume:Audio", &voice);
+			g_gameVoiceVolume = static_cast<float>(master * voice);
+			g_volumeReadAt = now;
+		}
+		return g_gameVoiceVolume;
+	}
+
+	bool SpeakerPosition(std::uint32_t refId, fnvai::audio::Position& out)
+	{
+		TESObjectREFR* npc = fnvai::LivingActor(refId);
+		if (!npc)
+			return false;
+		out = {npc->posX, npc->posY, npc->posZ};
+		return true;
+	}
+
+	void UpdateAudio()
+	{
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (!g_audioReady || !player)
+			return;
+		const fnvai::audio::Frame frame{
+			{player->posX, player->posY, player->posZ}, player->rotZ, GameVoiceVolume(), GamePaused()};
+		if (auto started = fnvai::audio::Update(frame, &SpeakerPosition))
+			StartSpeaking(started->refId, started->seconds);  // look and gesture exactly while the voice plays
+	}
+
+	void QueueVoice(const fnvai::json& message)
+	{
+		const std::string path = message.value("path", "");
+		const int length = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+		std::wstring widePath(length > 0 ? length - 1 : 0, L'\0');
+		MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, widePath.data(), length);
+		if (!fnvai::audio::Enqueue(message.value("ref_id", 0u), widePath, message.value("volume", 1.0f)))
+			_WARNING("could not play voice clip %s", path.c_str());
+	}
+
 	// Called every frame on the game thread: handles whatever the companion sent.
 	void ProcessIncoming()
 	{
@@ -434,7 +496,16 @@ namespace
 			}
 			else if (type == "npc_speech")
 			{
-				OnNpcSpeech(message);
+				// Voice played by the companion itself: it says how long the NPC talks.
+				StartSpeaking(message.value("ref_id", 0u), message.value("seconds", 0.0));
+			}
+			else if (type == "npc_audio")
+			{
+				QueueVoice(message);
+			}
+			else if (type == "npc_audio_stop")
+			{
+				fnvai::audio::StopAll();
 			}
 			else if (type == "watch_quests")
 			{
@@ -466,6 +537,7 @@ namespace
 				{"plugin_version", kPluginVersion},
 				{"language_probe", fnvai::LanguageProbe()},
 				{"data_dir", DataDirUtf8()},
+				{"audio", g_audioReady},  // can play NPC voices in the game itself
 			});
 			g_bridge.Start(g_host, g_port);
 			break;
@@ -475,11 +547,13 @@ namespace
 		case NVSEMessagingInterface::kMessage_MainGameLoop:
 			PollPushToTalk();
 			ProcessIncoming();
+			UpdateAudio();
 			UpdateSpeaking();
 			PollBarter();
 			break;
 		case NVSEMessagingInterface::kMessage_ExitGame:
 			g_bridge.Stop();
+			fnvai::audio::Shutdown();
 			break;
 		default:
 			break;
@@ -551,6 +625,8 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	g_messaging->RegisterListener(g_pluginHandle, "NVSE", MessageHandler);
 
 	LoadSettings();
+	g_audioReady = fnvai::audio::Init();
+	_MESSAGE("in-game voice playback: %s", g_audioReady ? "ready" : "unavailable (XAudio2 failed)");
 
 	auto* commands = static_cast<NVSECommandTableInterface*>(nvse->QueryInterface(kInterface_CommandTable));
 	auto evalOf = [commands](const char* name) -> Cmd_Eval {

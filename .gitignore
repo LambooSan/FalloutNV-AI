@@ -13,7 +13,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Index built from the player's game files
+# Index built from the player's game files, voice references, clips for in-game playback
 companion/cache/
 
 # Local settings (may contain API keys)
