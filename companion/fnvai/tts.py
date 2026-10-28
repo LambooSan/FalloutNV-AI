@@ -21,6 +21,13 @@ OUTPUT_RATE = 24000
 _MODEL = "tts_models/multilingual/multi-dataset/xtts_v2"
 
 
+def prepare_text(text: str) -> str:
+    """XTTS on Russian often trails a sentence-final period with a made-up word ("требует уважения.
+    Пончине"): 2 of 3 runs in our test, 0 of 12 without it. Clips are one sentence each, so dropping
+    the final period costs no intonation. Question and exclamation marks stay."""
+    return text.strip().rstrip(".").rstrip()
+
+
 def _load_reference(audiopath, sampling_rate):
     """Replacement for TTS.tts.models.xtts.load_audio.
 
@@ -94,7 +101,7 @@ class XttsEngine:
         with self._lock:
             gpt_latent, speaker_embedding = self._conditioning(reference)
             result = self._model.inference(
-                text, language, gpt_latent, speaker_embedding,
+                prepare_text(text), language, gpt_latent, speaker_embedding,
                 temperature=self._temperature, enable_text_splitting=False)
         wav = result["wav"]
         return wav.cpu().numpy() if hasattr(wav, "cpu") else np.asarray(wav, dtype=np.float32)

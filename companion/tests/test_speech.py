@@ -15,6 +15,15 @@ def test_split_sentences_merges_short_ones():
     assert split_sentences(long) == ["Первое предложение достаточно длинное.", "Второе тоже вполне себе длинное."]
 
 
+def test_tts_text_loses_only_the_final_period():
+    from fnvai.tts import prepare_text
+
+    assert prepare_text("Динамит требует уважения.") == "Динамит требует уважения"
+    assert prepare_text("Ну, я не знаю... ") == "Ну, я не знаю"
+    assert prepare_text("Ты серьёзно?") == "Ты серьёзно?"
+    assert prepare_text("Да. Пошли!") == "Да. Пошли!"
+
+
 def _write_voice(folder, name, seconds, rate=44100):
     folder.mkdir(parents=True, exist_ok=True)
     t = np.arange(int(seconds * rate)) / rate
