@@ -17,6 +17,7 @@ class ServerConfig:
 
 @dataclass
 class LLMConfig:
+    """One language model endpoint. Used per role, see MODEL_ROLES."""
     provider: str = "openai_compatible"  # or "mock"
     base_url: str = "https://openrouter.ai/api/v1"
     api_key_env: str = "OPENROUTER_API_KEY"
@@ -49,13 +50,8 @@ class VoiceConfig:
 
 @dataclass
 class VisionConfig:
-    """A separate model for looking at the game. Empty / null fields reuse the `llm:` settings,
-    so one vision-capable model (e.g. Gemma 4) can do both jobs while testing."""
+    """When and how NPCs look at the game. Which model does the looking is `models.vision`."""
     enabled: bool = True
-    base_url: str = ""
-    model: str = ""
-    api_key_env: str | None = None
-    reasoning_effort: str | None = None
     max_width: int = 1280         # frames are scaled down to this before sending
     timeout_seconds: float = 20
     wait_seconds: float = 4       # how long a reply may wait for the description before going without
@@ -74,10 +70,21 @@ class TtsConfig:
     volume: float = 1.0
 
 
+# What each language model is used for. Every role inherits `models.default` and overrides what it
+# sets, so one model can do everything (the default) or each job can get its own.
+MODEL_ROLES = {
+    "dialogue": "characters and their replies",
+    "actions": "what NPCs physically do after speaking (a small, fast model is enough)",
+    "lore": "world knowledge: bios for NPCs the lore files don't cover",
+    "vision": "looking at the game (must accept images)",
+}
+
+
 @dataclass
 class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
-    llm: LLMConfig = field(default_factory=LLMConfig)
+    llm: LLMConfig = field(default_factory=LLMConfig)  # models.default
+    models: dict[str, LLMConfig] = field(default_factory=lambda: {role: LLMConfig() for role in MODEL_ROLES})
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
@@ -87,17 +94,37 @@ class Config:
     actions_enabled: bool = True  # NPCs may follow, stop, attack, trade or give caps after speaking
 
 
+_LEGACY_VISION_MODEL_KEYS = ("base_url", "model", "api_key_env", "reasoning_effort")
+
+
+def _model_configs(raw: dict) -> tuple[LLMConfig, dict[str, LLMConfig]]:
+    """`models:` per role on top of `models.default`. Older configs had `llm:` (now the default) and a
+    vision model inside `vision:`; both still work."""
+    models = raw.get("models") or {}
+    default = {**(raw.get("llm") or {}), **(models.get("default") or {})}
+    legacy_vision = {k: v for k, v in (raw.get("vision") or {}).items()
+                     if k in _LEGACY_VISION_MODEL_KEYS and v not in ("", None)}
+    roles = {}
+    for role in MODEL_ROLES:
+        overrides = {**(legacy_vision if role == "vision" else {}), **(models.get(role) or {})}
+        roles[role] = LLMConfig(**{**default, **{k: v for k, v in overrides.items() if v not in ("", None)}})
+    return LLMConfig(**default), roles
+
+
 def load_config(path: Path | None) -> Config:
     if path is None or not path.exists():
         return Config()
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    default, models = _model_configs(raw)
+    vision = {k: v for k, v in (raw.get("vision") or {}).items() if k not in _LEGACY_VISION_MODEL_KEYS}
     return Config(
         server=ServerConfig(**raw.get("server", {})),
-        llm=LLMConfig(**raw.get("llm", {})),
+        llm=default,
+        models=models,
         voice=VoiceConfig(**raw.get("voice", {})),
         tts=TtsConfig(**raw.get("tts", {})),
         conversation=ConversationConfig(**raw.get("conversation", {})),
-        vision=VisionConfig(**raw.get("vision", {})),
+        vision=VisionConfig(**vision),
         language=str(raw.get("language", "auto")),
         history_turns=int(raw.get("history_turns", 10)),
         actions_enabled=bool(raw.get("actions_enabled", True)),

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from .actions import ActionPicker, Actions
-from .config import load_config
+from .config import MODEL_ROLES, load_config
 from .dialogue import Dialogue
 from .llm import create_model
 from .lore import Lore
@@ -18,16 +18,24 @@ from .vision import FrameGrabber, Sight, VisionModel
 from .voice import VoiceInput
 
 
+def roles_in_use(config, args) -> list[str]:
+    roles = ["dialogue"]
+    if config.actions_enabled and not args.mock:
+        roles.append("actions")
+    if config.vision.enabled and not args.no_vision and not args.mock:
+        roles.append("vision")
+    return roles
+
+
 def model_loaders(config, args) -> list[ModelLoader]:
-    """One loader per LM Studio-style server, keeping the dialogue (and vision) model loaded."""
-    llm = config.llm
-    if args.mock or llm.provider != "openai_compatible" or not llm.autoload:
-        return []
-    servers: dict[str, list[str]] = {server_root(llm.base_url): [llm.model]}
-    vision = config.vision
-    if vision.enabled and not args.no_vision and vision.model:
-        servers.setdefault(server_root(vision.base_url or llm.base_url), []).append(vision.model)
-    return [ModelLoader(root, models, llm.context_length, llm.unload_other_models)
+    """One loader per LM Studio-style server, keeping every model a role in use needs loaded."""
+    servers: dict[str, list] = {}
+    for role in roles_in_use(config, args):
+        model = config.models[role]
+        if model.provider == "openai_compatible" and model.autoload and model.model:
+            servers.setdefault(server_root(model.base_url), []).append(model)
+    return [ModelLoader(root, [m.model for m in models], max(m.context_length for m in models),
+                        all(m.unload_other_models for m in models))
             for root, models in servers.items()]
 
 
@@ -49,10 +57,15 @@ def main() -> None:
 
     config = load_config(args.config)
     if args.mock:
-        config.llm.provider = "mock"
+        for model in config.models.values():
+            model.provider = "mock"
+    for role in roles_in_use(config, args):
+        model = config.models[role]
+        logging.info("model for %s (%s): %s @ %s", role, MODEL_ROLES[role], model.model or model.provider,
+                     model.base_url)
 
     lore = Lore(Path(__file__).resolve().parents[1] / "lore")
-    dialogue = Dialogue(create_model(config.llm), config.history_turns, lore)
+    dialogue = Dialogue(create_model(config.models["dialogue"]), config.history_turns, lore)
     voice = None
     if config.voice.enabled and not args.no_voice:
         voice = VoiceInput(config.voice)
@@ -63,10 +76,10 @@ def main() -> None:
                         in_game=config.tts.output == "game")
     sight = None
     if config.vision.enabled and not args.no_vision and not args.mock:
-        sight = Sight(FrameGrabber(), VisionModel(config.vision, config.llm), config.vision.wait_seconds)
+        sight = Sight(FrameGrabber(), VisionModel(config.models["vision"], config.vision), config.vision.wait_seconds)
     actions = None
     if config.actions_enabled and not args.mock:
-        actions = Actions(ActionPicker(config.llm))
+        actions = Actions(ActionPicker(config.models["actions"]))
     try:
         asyncio.run(serve(config, dialogue, voice, speech, sight, actions, model_loaders(config, args)))
     except KeyboardInterrupt:

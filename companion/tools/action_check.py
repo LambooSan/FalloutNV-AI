@@ -74,7 +74,7 @@ CASES = [
 
 async def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    picker = ActionPicker(load_config(Path(__file__).resolve().parents[1] / "config.yaml").llm)
+    picker = ActionPicker(load_config(Path(__file__).resolve().parents[1] / "config.yaml").models["actions"])
     wrong = 0
     for name, merchant, following, goods, conversation, expected, numbers in CASES:
         fight = isinstance(expected, tuple) and "make_peace" in expected or "стрел" in conversation[0]

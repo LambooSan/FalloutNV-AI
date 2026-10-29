@@ -7,33 +7,44 @@ server:
 # auto = detect from the game's localization; or force a code: ru, en, de, fr, ...
 language: auto
 
-llm:
-  # openai_compatible works with OpenRouter, OpenAI, Ollama, LM Studio, llama.cpp server, KoboldCpp...
-  # mock answers without any model, for testing the plumbing.
-  provider: openai_compatible
+# ===== Language models, by role =====
+# Every role uses `default` and overrides only what it sets, so one model can do everything (handy on
+# a single GPU) or each job can get its own model, server or settings.
+models:
+  default:
+    # openai_compatible works with OpenRouter, OpenAI, Ollama, LM Studio, llama.cpp server, KoboldCpp...
+    # mock answers without any model, for testing the plumbing.
+    provider: openai_compatible
 
-  # Cloud example (OpenRouter):
-  base_url: https://openrouter.ai/api/v1
-  api_key_env: OPENROUTER_API_KEY   # name of the environment variable that holds the key
-  model: ""                          # e.g. the model id shown on openrouter.ai/models
+    # Cloud example (OpenRouter):
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY   # name of the environment variable that holds the key
+    model: ""                          # e.g. the model id shown on openrouter.ai/models
 
-  # Local example (Ollama, LM Studio, Bionic):
-  # base_url: http://localhost:11434/v1
-  # api_key_env: ""
-  # model: ""                        # see: python tools/llm_check.py --base-url ... --list
+    # Local example (Ollama, LM Studio, Bionic):
+    # base_url: http://localhost:11434/v1
+    # api_key_env: ""
+    # model: ""                        # see: python tools/llm_check.py --base-url ... --list
 
-  temperature: 0.8
-  max_tokens: 200
-  timeout_seconds: 60
-  # Thinking models (Gemma 4, Qwen 3, ...) otherwise burn seconds and the whole max_tokens on hidden
-  # reasoning before the first word. "none" turns it off; leave empty if a server rejects the parameter.
-  reasoning_effort: none
-  # LM Studio / Bionic only: load the model with this context at start and reload it whenever the server
-  # unloaded it (idle timeout) or loaded it with its own default (262k tokens for Gemma 4 = slow).
-  autoload: true
-  context_length: 8192
-  unload_other_models: true        # free GPU memory used by other chat models on that server
+    temperature: 0.8
+    max_tokens: 200
+    timeout_seconds: 60
+    # Thinking models (Gemma 4, Qwen 3, ...) otherwise burn seconds and the whole max_tokens on hidden
+    # reasoning before the first word. "none" turns it off; leave empty if a server rejects the parameter.
+    reasoning_effort: none
+    # LM Studio / Bionic only: load every model a role needs with this context at start, and reload it
+    # whenever the server unloaded it (idle timeout) or loaded it with its own default (262k = slow).
+    autoload: true
+    context_length: 8192
+    unload_other_models: true        # free GPU memory used by chat models no role needs
 
+  dialogue: {}                       # characters and their replies
+  actions: {}                        # what NPCs do after speaking; a small fast model is enough,
+                                     # e.g. {model: google/gemma-4-e4b}
+  lore: {}                           # world knowledge (bios for NPCs the lore files don't cover)
+  vision: {}                         # looking at the game; must accept images
+
+# ===== Voice: hearing the player and speaking as NPCs =====
 voice:
   enabled: true
   input_device: ""                 # "" = system default microphone, or part of its name, e.g. "Arctis"
@@ -54,13 +65,11 @@ tts:
   output_device: ""                # output: companion only; "" = system default sound output
   volume: 1.0
 
+# ===== Vision =====
 # What NPCs see: a frame of the game window is grabbed when you press push-to-talk and described
-# by a vision model while you speak. Only the game window, only on demand, never saved to disk.
-# Empty fields reuse the llm: settings, so one vision-capable model (Gemma 4) can do both jobs.
+# by models.vision while you speak. Only the game window, only on demand, never saved to disk.
 vision:
   enabled: true
-  base_url: ""                     # e.g. a second server for a dedicated vision model
-  model: ""
   max_width: 1280                  # frames are scaled down to this width
   wait_seconds: 4                  # a reply waits at most this long for the description
 

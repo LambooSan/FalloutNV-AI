@@ -128,20 +128,14 @@ class FrameGrabber:
 
 
 class VisionModel:
-    """A vision-capable chat model; settings left empty in `vision:` fall back to `llm:`."""
+    """The `models.vision` role: a chat model that accepts images."""
 
-    def __init__(self, vision: VisionConfig, llm: LLMConfig):
-        self._model = vision.model or llm.model
+    def __init__(self, model: LLMConfig, vision: VisionConfig):
+        self._model = model.model
         self._max_width = vision.max_width
-        self._reasoning_effort = vision.reasoning_effort if vision.reasoning_effort is not None else llm.reasoning_effort
-        api_key_env = vision.api_key_env if vision.api_key_env is not None else llm.api_key_env
-        import os
-
-        self._client = AsyncOpenAI(
-            base_url=vision.base_url or llm.base_url,
-            api_key=(os.environ.get(api_key_env, "") if api_key_env else "not-needed") or "missing-key",
-            timeout=vision.timeout_seconds,
-        )
+        self._reasoning_effort = model.reasoning_effort
+        self._client = AsyncOpenAI(base_url=model.base_url, api_key=model.api_key or "missing-key",
+                                   timeout=vision.timeout_seconds)
 
     def _encode(self, image) -> str:
         if image.width > self._max_width:

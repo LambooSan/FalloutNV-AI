@@ -87,22 +87,22 @@ async def main() -> int:
 
     config = load_config(args.config)
     if args.base_url:
-        config.llm.base_url = args.base_url
-        config.llm.api_key_env = ""  # local servers need no key
+        config.models["dialogue"].base_url = args.base_url
+        config.models["dialogue"].api_key_env = ""  # local servers need no key
     if args.model:
-        config.llm.model = args.model
+        config.models["dialogue"].model = args.model
 
-    if args.list or not config.llm.model:
-        if not config.llm.model:
+    if args.list or not config.models["dialogue"].model:
+        if not config.models["dialogue"].model:
             print("No model set (--model or llm.model in config.yaml). Models on the server:\n")
-        await list_models(config.llm.base_url, config.llm.api_key)
+        await list_models(config.models["dialogue"].base_url, config.models["dialogue"].api_key)
         return 0
 
-    print(f"{config.llm.model} @ {config.llm.base_url}\n")
+    print(f"{config.models["dialogue"].model} @ {config.models["dialogue"].base_url}\n")
     lore = Lore(COMPANION_DIR / "lore")
     if args.data_dir:
         lore.index = FormIndex.build(args.data_dir, args.code_page, COMPANION_DIR / "cache")
-    dialogue = Dialogue(OpenAICompatibleModel(config.llm), history_turns=10, lore=lore)
+    dialogue = Dialogue(OpenAICompatibleModel(config.models["dialogue"]), history_turns=10, lore=lore)
     failures = 0
     timings = []
     total = 0
