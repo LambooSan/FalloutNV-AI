@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "fnvai-npcs",
+  "title": "FNVAI NPC bios (lore/npcs/*.yaml)",
+  "description": "Keys are NPC EditorIDs from the game's ESM (e.g. GSSunnySmiles). See docs/lore-format.md.",
+  "type": "object",
+  "propertyNames": {"pattern": "^[A-Za-z0-9_]+$"},
+  "additionalProperties": {"$ref": "#/definitions/npc"},
+  "definitions": {
+    "condition": {
+      "type": "string",
+      "description": "QUEST.done(STAGE) | QUEST.completed | QUEST.running, optionally prefixed with 'not'. QUEST is the quest's EditorID.",
+      "pattern": "^\\s*(not\\s+)?[A-Za-z][A-Za-z0-9_]*\\.(done\\(\\d+\\)|completed|running)\\s*$"
+    },
+    "text": {
+      "description": "A string, or a list of strings and {text, if} parts. {EditorID} / {Alias} become localized names.",
+      "oneOf": [
+        {"type": "string"},
+        {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"type": "string"},
+              {
+                "type": "object",
+                "required": ["text"],
+                "additionalProperties": false,
+                "properties": {
+                  "text": {"type": "string"},
+                  "if": {
+                    "description": "This part applies only while the condition holds (a list: all of them).",
+                    "oneOf": [
+                      {"$ref": "#/definitions/condition"},
+                      {"type": "array", "items": {"$ref": "#/definitions/condition"}, "minItems": 1}
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "npc": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "region": {"type": "string", "description": "Home region id (lore/regions/*.yaml): its facts are known even away from home."},
+        "bio": {"$ref": "#/definitions/text", "description": "Who they are and what they know. Written in English; they still answer in the game's language."},
+        "speech": {"$ref": "#/definitions/text", "description": "How they talk."},
+        "speaks": {"type": "boolean", "description": "Creatures and robots are mute unless this is true."},
+        "merchant": {"type": "boolean", "description": "May open the game's barter menu."},
+        "goods": {
+          "type": "array",
+          "description": "Items they can hand over or sell in conversation.",
+          "items": {
+            "type": "object",
+            "required": ["item"],
+            "additionalProperties": false,
+            "properties": {
+              "item": {"type": "string", "description": "The item's EditorID (WEAP, ALCH, AMMO, MISC, ARMO, BOOK, KEYM)."},
+              "price": {"type": "integer", "minimum": 0, "description": "Caps per piece; 0 = only as a gift."},
+              "max": {"type": "integer", "minimum": 1, "description": "Most they hand over in one go."}
+            }
+          }
+        }
+      }
+    }
+  }
+}

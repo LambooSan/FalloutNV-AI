@@ -1,4 +1,6 @@
+# yaml-language-server: $schema=../schema/npcs.schema.json
 # Character bios keyed by EditorID. Written in English; the NPC still answers in the game's language.
+# Format: docs/lore-format.md. New entries: python tools/lore_stub.py; check: python tools/lore_check.py
 # Fields:
 #   region  - home region id (lore/regions/*.yaml); its facts are known even when away from home
 #   bio     - who they are and what they know: a string, or a list of strings and
