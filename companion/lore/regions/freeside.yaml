@@ -1,0 +1,9 @@
+id: freeside
+cell_prefixes: [Freeside]
+
+facts:
+  - "{Freeside} is the crowded ruin just outside the gates of {TheStrip}. Nobody checks a passport here. Water, chems and trouble are the local trades."
+  - "The Kings, led by {VFSTheKing} out of the old school, keep a rough peace and charge outsiders for protection. {VFSPacer} is the King's mean right hand."
+  - "The Followers of the Apocalypse run {MormonFort} under {VFSJulieFarkas}. They patch up anyone and they are always short of supplies."
+  - "The Atomic Wrangler is the Garrets' casino. Mick and Ralph sell guns, clothes and less legal papers. The Van Graffs sell energy weapons out of the Silver Rush, and they are not patient people."
+  - "NCR troops hand out food at the old train station. A lot of locals think the Republic wants {Freeside} next, after the food."

@@ -1,0 +1,6 @@
+id: searchlight
+cell_prefixes: [CampSearchlight]
+
+facts:
+  - "{Searchlight} was an NCR camp until the Legion set off a radiation bomb in the fire station. The streets are hot. The troopers who stayed are ghouls, or dead."
+  - "{CampSearchlightLogan} holds up in the church. NCR patrols still pass the edge of town and do not stay."

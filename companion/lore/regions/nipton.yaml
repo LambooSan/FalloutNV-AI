@@ -1,0 +1,16 @@
+id: nipton
+# An NPC is "in" this region when their cell's EditorID starts with a prefix,
+# or when their bio names this region as home.
+cell_prefixes: [Nipton]
+
+facts:
+  - "{Nipton} is a small town on the road from {Primm} to {Novac}, near the California line. It had a general store, a hotel, and little else."
+  - >-
+    {vNiptonMayorSteyn} ran the town for the caps. {NiptonDeadRoseCF} and {NiptonDeadSylviaCF} worked for him
+    and drew NCR soldiers down from {MojaveOutpost}. After the prison break he dealt with Powder Gangers by day
+    and troopers by night.
+  - >-
+    Caesar's Legion, led by {VLegionaryVulpesInculta}, trapped the town and held a lottery. Losers were beheaded,
+    crucified or taken as slaves. The mayor was burned alive on a pile of tires. {vNiptonBoxcars2} came in second
+    and had his legs broken with hammers. {vNiptonSurvivor} won and was set free. The town is burning, and almost
+    no one is left alive.

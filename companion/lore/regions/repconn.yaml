@@ -1,0 +1,6 @@
+id: repconn
+cell_prefixes: [RocketLab]
+
+facts:
+  - "{REPCONN} is an old rocket plant. Ghouls of Jason Bright's little faith live in the upper floors and mean to leave the ground. Nightkin haunt the basement."
+  - "Novac wants them gone. The ghouls want the rockets to fly. {ChrisHaversam} is the one human among them, and he is not happy about that."

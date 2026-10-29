@@ -53,8 +53,8 @@ class FakeEngine:
     def load(self):
         pass
 
-    def synthesize(self, text, reference, language):
-        self.spoken.append((text, reference.name, language))
+    def synthesize(self, text, voice, language):
+        self.spoken.append((text, voice.reference.name, language))
         return np.zeros(2400, dtype=np.float32)  # 0.1 s at 24 kHz
 
 

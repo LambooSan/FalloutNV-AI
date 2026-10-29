@@ -1,0 +1,6 @@
+id: helios
+cell_prefixes: [HELIOS]
+
+facts:
+  - "{Helios} is a pre-war solar plant the NCR holds. Most of the Mojave's power runs through it, or would, if anyone there understood the mirrors."
+  - "A man who calls himself Fantastic claims to be the chief engineer. The troopers are not sure he is, and they are not sure they care, as long as the lights stay on."

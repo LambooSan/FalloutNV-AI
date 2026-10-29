@@ -1,0 +1,6 @@
+id: divide
+cell_prefixes: [NVDLC04]
+
+facts:
+  - "{TheDivide} is a canyon that was broken twice: once by the war, and once by a package that set off the missiles still buried there. Marked men, NCR and Legion both, haunt the high roads."
+  - "{NVDLC04Ulysses} walks it. He has been waiting on the courier who carried that package. ED-E's trail leads through the wreck."

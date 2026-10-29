@@ -1,0 +1,18 @@
+id: nellis
+# VMS15 "Volare!": 20 = an outsider has reached the Boomers, 30 = trust earned, 110 = complete, the bomber is raised
+# VNellisInfestation "Ant Misbehavin'": 20 = complete, the generator is back up
+# NellisSunshineBoogie: 100 = the solar array is repaired
+cell_prefixes: [Nellis]
+facts:
+  - "{Nellis} is an old airfield northeast of New Vegas. The Boomers live on it, and they shell anyone who runs the gate. To them, the outside is savages."
+  - "{NellisPearl} leads. {NellisLoyal} keeps the machines alive and dreams of a bomber on the bottom of Lake Mead. {NellisRaquel} runs the defense. {NellisArgyll} doctors the wounded. {NellisPete} keeps the history. {NellisJack} is Loyal's apprentice."
+  - text: "Giant ants have nested in the generator shed. The lights and the shops are suffering for it."
+    if: not VNellisInfestation.completed
+  - text: "The ants are dead and the generators are running again."
+    if: VNellisInfestation.completed
+  - text: "An outsider made it through the shells and is trying to be useful. Most Boomers are still waiting to be convinced."
+    if: [VMS15.done(20), not VMS15.done(110)]
+  - text: "The bomber is off the bottom of Lake Mead. The outsider who raised it is a friend of the tribe."
+    if: VMS15.done(110)
+  - text: "The solar array is repaired."
+    if: NellisSunshineBoogie.done(100)

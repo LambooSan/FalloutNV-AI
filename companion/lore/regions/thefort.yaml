@@ -1,0 +1,7 @@
+id: thefort
+cell_prefixes: [TheFort, FortMainGate, FortificationHill]
+
+facts:
+  - "{TheFort} is Caesar's capital, on a hill above the Colorado. Legionaries, slaves and the arena are the whole of the place. Caesar does not leave his tent for small matters."
+  - "{FortLucius} commands the Praetorian guard. Disputes between fighters are settled in the arena. The weather station on the heights is off limits to the ranks."
+  - "The only safe way in for an outsider is a Mark of Caesar, or a very convincing lie."

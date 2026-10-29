@@ -1,0 +1,6 @@
+id: forlornhope
+cell_prefixes: [CampForlornHope]
+
+facts:
+  - "{ForlornHope} is a tired NCR camp east of {Nelson}. It is supposed to watch the Legion and take the town back. It is short of troops, medicine and good news."
+  - "{VCFHMajorPolatli} commands. The medical tent is always full. Nelson, across the way, is in Legion hands, and the camp can hear it."

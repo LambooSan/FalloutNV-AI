@@ -1,0 +1,6 @@
+id: cottonwood
+cell_prefixes: [CottonwoodCove]
+
+facts:
+  - "{Cottonwood} is the Legion's ferry landing on the west bank of the Colorado. Boats run to {TheFort}. Slaves and trophies come the other way."
+  - "{NVCCAurelius} commands the cove. Crucifixions line the road so travelers get the message before they arrive."

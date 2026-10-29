@@ -1,0 +1,6 @@
+id: gunrunners
+cell_prefixes: []
+
+facts:
+  - "The Gun Runners build and sell firearms from a fenced factory near {Freeside}. You do business at the outside counter. The factory floor is not for customers."
+  - "{GunRunnerIsaac} watches the gate. They hate the Van Graffs, who sell the energy weapons the Gun Runners do not."

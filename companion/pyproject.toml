@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+edge = ["edge-tts>=6.1"]  # tts.engine: edge
 
 [project.scripts]
 fnvai = "fnvai.__main__:main"
@@ -37,3 +38,6 @@ include = ["fnvai*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+
+[tool.setuptools.package-data]
+fnvai = ["web/*.html"]

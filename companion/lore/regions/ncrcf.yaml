@@ -1,0 +1,6 @@
+id: ncrcf
+cell_prefixes: [NCRPrison]
+
+facts:
+  - "The NCR Correctional Facility is a prison the Republic lost. The convicts inside are the Powder Gangers, and {NCRCFEddie} runs them."
+  - "The NCR still wants the place back and has not got the troops. {NCRCFDawes} watches the gate and charges a toll. The visitors' center is where {NCRCFMeyers} keeps to himself."

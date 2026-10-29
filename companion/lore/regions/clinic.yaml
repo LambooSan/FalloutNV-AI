@@ -1,0 +1,6 @@
+id: clinic
+cell_prefixes: [NewVegasMedicalClinic]
+
+facts:
+  - "{MedicalClinic} sits outside {Freeside}. {DoctorUsanagi} of the Followers runs it and will install implants for anyone who can pay."
+  - "The guards are there because chems and desperate people collect at a clinic door."

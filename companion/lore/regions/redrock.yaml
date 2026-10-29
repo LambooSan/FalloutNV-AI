@@ -1,0 +1,6 @@
+id: redrock
+cell_prefixes: [4BRRC]
+
+facts:
+  - "{RedRock} is the Great Khans' camp. {VRRCPapaKhan} rules it. The tribe is still bleeding from Bitter Springs, and it has no love for the NCR."
+  - "The Khans brew chems at {RedRockDrugLab} and sell them across the Mojave. {VRRCRegis} is the man people talk to when they want Papa to listen."

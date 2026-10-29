@@ -16,6 +16,15 @@ class ServerConfig:
 
 
 @dataclass
+class WebConfig:
+    """The settings panel in the browser."""
+    enabled: bool = True
+    host: str = "127.0.0.1"
+    port: int = 8766
+    open_browser: bool = False  # open the panel when the companion starts
+
+
+@dataclass
 class LLMConfig:
     """One language model endpoint. Used per role, see MODEL_ROLES."""
     provider: str = "openai_compatible"  # or "mock"
@@ -60,6 +69,9 @@ class VisionConfig:
 @dataclass
 class TtsConfig:
     enabled: bool = True
+    # Which engine voices NPCs: xtts, xtts_server, silero, edge, openai_compatible, elevenlabs (see tts.py).
+    # Each one's own settings go in the section of the same name below.
+    engine: str = "xtts"
     # XTTS-v2 weights are under the Coqui Public Model License (non-commercial use only).
     # Nothing is downloaded until this is set to true. https://coqui.ai/cpml
     accept_coqui_license: bool = False
@@ -68,6 +80,11 @@ class TtsConfig:
     output: str = "game"  # "game": played by the plugin at the NPC; "companion": this computer's speakers
     output_device: str = ""  # "" = system default sound output (output: companion)
     volume: float = 1.0
+    xtts_server: dict = field(default_factory=dict)
+    silero: dict = field(default_factory=dict)
+    edge: dict = field(default_factory=dict)
+    openai_compatible: dict = field(default_factory=dict)
+    elevenlabs: dict = field(default_factory=dict)
 
 
 # What each language model is used for. Every role inherits `models.default` and overrides what it
@@ -83,6 +100,7 @@ MODEL_ROLES = {
 @dataclass
 class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
+    web: WebConfig = field(default_factory=WebConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)  # models.default
     models: dict[str, LLMConfig] = field(default_factory=lambda: {role: LLMConfig() for role in MODEL_ROLES})
     voice: VoiceConfig = field(default_factory=VoiceConfig)
@@ -119,6 +137,7 @@ def load_config(path: Path | None) -> Config:
     vision = {k: v for k, v in (raw.get("vision") or {}).items() if k not in _LEGACY_VISION_MODEL_KEYS}
     return Config(
         server=ServerConfig(**raw.get("server", {})),
+        web=WebConfig(**(raw.get("web") or {})),
         llm=default,
         models=models,
         voice=VoiceConfig(**raw.get("voice", {})),

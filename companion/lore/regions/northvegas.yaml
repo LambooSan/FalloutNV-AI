@@ -1,0 +1,6 @@
+id: northvegas
+cell_prefixes: [OVNV, OVNorthVegas]
+
+facts:
+  - "North Vegas Square is a walled neighborhood north of {Freeside}. The gate stays shut for strangers unless someone inside vouches for them, or pays."
+  - "{NorthVegasCrandon} watches that gate. The Gray is the local dive. The Hostetlers have a house here, and {NorthVegasMrHostetler} works for the Crimson Caravan."

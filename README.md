@@ -15,7 +15,7 @@ They talk over `127.0.0.1:8765` using newline-delimited JSON.
 - **Replies in the game's language**, detected from the localization.
 - **Lore**: per-NPC bios, regional and world knowledge in `companion/lore/*.yaml`, keyed by ESM editor IDs; `{EditorID}` placeholders become the player's localized names. Facts can depend on quest stages (`if: VCG02.done(50)`).
 - **Scenes**: NPCs within earshot hear the conversation and remember it; calling someone by name ("Труди, ...") makes them answer; a bystander who gets mentioned may join in.
-- **Voices** cloned from the game's own voice acting with XTTS-v2 (Coqui Public Model License: non-commercial; opt in with `tts.accept_coqui_license`).
+- **Voices** by a choice of engines (`tts.engine`): XTTS-v2 cloning the game's own voice acting, here or in xtts-api-server (Coqui Public Model License: non-commercial; opt in with `tts.accept_coqui_license`); Silero (Russian stress); Microsoft Edge online voices; any OpenAI-style `/v1/audio/speech` server (OpenAI, Kokoro); ElevenLabs.
 - **Vision**: the frame at push-to-talk is described by a vision model while the player speaks; exact equipment comes from the game.
 - **Actions**: follow, stop, attack, open trade, give or take caps, sell or give items listed in the NPC's `goods:`. The plugin only runs a fixed whitelist of game commands.
 
@@ -39,17 +39,19 @@ cd companion
 python -m venv .venv
 .venv\Scripts\pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 .venv\Scripts\pip install -e ".[dev]"
-copy config.example.yaml config.yaml        # then set llm.model, base_url and the API key variable
+copy config.example.yaml config.yaml        # then set models.default: model, base_url and the API key variable
 .venv\Scripts\python -m fnvai               # --mock / --no-voice / --no-tts / --no-vision to switch parts off
 ```
 
-Checks without the game (`companion\tools`): `fake_game.py` (plumbing), `llm_check.py` (dialogue quality), `tts_check.py` (voice cloning), `action_check.py` (action choices). Unit tests: `.venv\Scripts\python -m pytest`.
+While it runs, the settings panel is at http://127.0.0.1:8766: status and log, models by role, voice, conversation, and the lore library (edit, check, stubs from the game, apply without a restart). It answers on localhost only; saving settings rewrites `config.yaml` (the old one stays as `config.yaml.bak`, comments are not kept).
+
+Checks without the game (`companion\tools`): `fake_game.py` (plumbing), `llm_check.py` (dialogue quality), `tts_check.py` (NPC voices; `--engine` to compare engines), `action_check.py` (action choices). Unit tests: `.venv\Scripts\python -m pytest`.
 
 ## Trying it in game
 
-1. Start the companion, then the game, and load a save. Wait for `speech recognition ready` and `XTTS-v2 ready` in the companion log.
+1. Start the companion, then the game, and load a save. Wait for `speech recognition ready` and the voice engine's `ready` in the companion log.
 2. **Voice:** hold `B` near an NPC, speak, release. Without anyone under the crosshair, the closest NPC facing you answers.
 3. **Typed:** open the console and type `AISay "Hello"` (the game console does not accept Cyrillic; use voice for that).
 4. Replies appear in the corner notification and are voiced; `FNVAI.log` in the game folder shows what the plugin did.
 
-Voice input records only while the key is held (0.3 s in-memory pre-roll). Vision grabs only the game window, only at push-to-talk, and never writes frames to disk. Nothing leaves the machine unless `llm:` points at a cloud endpoint.
+Voice input records only while the key is held (0.3 s in-memory pre-roll). Vision grabs only the game window, only at push-to-talk, and never writes frames to disk. Nothing leaves the machine unless a model in `models:` points at a cloud endpoint, or `tts.engine` is a cloud service (edge, a cloud `openai_compatible`, elevenlabs: they get the NPC lines; elevenlabs with `clone_game_voices` also gets clips of the game's voice acting).

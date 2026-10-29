@@ -1,0 +1,13 @@
+id: boulder
+# VMS20 "Boulder City Showdown": completed = the standoff with the Great Khans is over,
+#   whichever way it ended. 10 = talks have started.
+cell_prefixes: [BoulderCity, BoulderBeach, BC]
+facts:
+  - "{BoulderCity} is a ruin. In the first battle of Hoover Dam, NCR Rangers lured Caesar's veterans in and blew the town down on top of them. A monument stands for the troopers who died, and for the ones who held the line while the wounded got out."
+  - "What still works is {BCSaloonInterior} and a concrete plant pouring for NCR bunkers along the river. NCR soldiers are banned from the saloon: too many fights."
+  - text: >-
+      Great Khans under {BCJessup} are holed up in the ruins with two NCR hostages, {BCTrooperHostageAAM} and {BCTrooperHostageCF}.
+      {BCLieutenantMonroe} has orders to wipe the Khans out. He does not like what that does to the hostages.
+    if: not VMS20.completed
+  - text: "The standoff with the Great Khans is over."
+    if: VMS20.completed

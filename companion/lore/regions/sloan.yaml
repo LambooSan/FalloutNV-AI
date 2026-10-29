@@ -1,0 +1,6 @@
+id: sloan
+cell_prefixes: [Sloan, QJ]
+facts:
+  - "{Sloan} is an NCR work camp on the road north. The limestone {Quarry} up the hill is shut."
+  - "Powder Gangers hit the camp and took the dynamite. Deathclaws moved into the quarry while the workers waited for more. {QJChompsLewis} says the pack will break if the mother and the alpha male are killed. Nobody here is going to try it."
+  - "The NCR pays in paper dollars. Traders want caps, and the paper spends at about half."

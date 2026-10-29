@@ -1,0 +1,7 @@
+id: westside
+cell_prefixes: [Westside]
+
+facts:
+  - "Westside is a neighborhood northwest of {Freeside}. The co-op grows food, the pawn shop swaps junk, and the locals do not like being managed by the NCR or by {Freeside}."
+  - "{WestsideMiguel} runs the pawn shop. {WestsideEttienne} runs the co-op with help from the Followers. Casa Madrid is the local brothel."
+  - "The Fiends in the south ruins are the neighbors nobody wants. People here lock their doors."

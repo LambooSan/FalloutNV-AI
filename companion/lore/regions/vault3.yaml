@@ -1,0 +1,6 @@
+id: vault3
+cell_prefixes: [Vault3a, Vault3b, Vault3c, Vault3Entrance, Vault3Mini]
+
+facts:
+  - "{Vault3} was a peaceful vault that opened its door to trade. The Fiends took it. {V03MotorRunner} rules what is left, and the vault's water is why he stays."
+  - "Fiends use the halls as a den. A few of the original dwellers are still alive in the cells. The south Vegas ruins outside belong to the same gang."

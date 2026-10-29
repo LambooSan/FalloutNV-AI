@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import webbrowser
 from pathlib import Path
 
 from .actions import ActionPicker, Actions
@@ -13,9 +14,10 @@ from .lore import Lore
 from .model_loader import ModelLoader, server_root
 from .server import serve
 from .speech import Player, Speech
-from .tts import XttsEngine
+from .tts import create_engine
 from .vision import FrameGrabber, Sight, VisionModel
 from .voice import VoiceInput
+from .web import LogBuffer, Status, start as start_web
 
 
 def roles_in_use(config, args) -> list[str]:
@@ -49,6 +51,8 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    log_buffer = LogBuffer()
+    logging.getLogger().addHandler(log_buffer)
     for noisy in ("TTS", "fsspec", "httpx", "httpx2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     # dxcam logs every Desktop Duplication access loss (fullscreen switches) as a warning; vision
@@ -71,7 +75,8 @@ def main() -> None:
         voice = VoiceInput(config.voice)
     speech = None
     if config.tts.enabled and not args.no_tts:
-        engine = XttsEngine(config.tts.device, config.tts.accept_coqui_license, config.tts.temperature)
+        engine = create_engine(config.tts)
+        logging.info("NPC voices: %s", config.tts.engine)
         speech = Speech(engine, Player(config.tts.output_device, config.tts.volume),
                         in_game=config.tts.output == "game")
     sight = None
@@ -80,8 +85,13 @@ def main() -> None:
     actions = None
     if config.actions_enabled and not args.mock:
         actions = Actions(ActionPicker(config.models["actions"]))
+    status = None
+    if config.web.enabled:
+        status = Status(config, args.config.resolve(), roles_in_use(config, args), voice, speech, log_buffer)
+        if start_web(status, config.web.host, config.web.port) and config.web.open_browser:
+            webbrowser.open(f"http://{config.web.host}:{config.web.port}")
     try:
-        asyncio.run(serve(config, dialogue, voice, speech, sight, actions, model_loaders(config, args)))
+        asyncio.run(serve(config, dialogue, voice, speech, sight, actions, model_loaders(config, args), status))
     except KeyboardInterrupt:
         pass
     finally:

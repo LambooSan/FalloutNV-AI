@@ -1,0 +1,6 @@
+id: bittersprings
+cell_prefixes: [BitterSpring, 3CBS]
+
+facts:
+  - "{BitterSprings} is the canyon where the NCR shot fleeing Khans, children and the old among them. What is left is a refugee camp under NCR guard."
+  - "{VBSCaptainGilles} commands the post. Supplies are thin, the refugees are bitter, and the canyon still has snipers in it."

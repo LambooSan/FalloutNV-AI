@@ -90,6 +90,12 @@ class Region:
 class Lore:
     def __init__(self, lore_dir: Path, index: FormIndex | None = None):
         self.index = index or FormIndex()
+        self.lore_dir = lore_dir
+        self.reload()
+
+    def reload(self) -> None:
+        """Reads the lore files again (after editing them in the settings panel)."""
+        lore_dir = self.lore_dir
         world = _load(lore_dir / "world.yaml")
         self._aliases: dict[str, str] = world.get("names") or {}
         self._world_facts: list = world.get("facts") or []

@@ -23,6 +23,7 @@ from .model_loader import ModelLoader
 from .speech import Speech
 from .vision import Sight
 from .voice import VoiceInput
+from .web import Status
 
 log = logging.getLogger(__name__)
 
@@ -57,8 +58,10 @@ class GameSession:
 
     def __init__(self, config: Config, dialogue: Dialogue, voice: VoiceInput | None,
                  writer: asyncio.StreamWriter, speech: Speech | None = None, sight: Sight | None = None,
-                 actions: Actions | None = None, loaders: list[ModelLoader] | None = None):
+                 actions: Actions | None = None, loaders: list[ModelLoader] | None = None,
+                 status: Status | None = None):
         self._loaders = loaders or []
+        self._status = status
         self._config = config
         self._dialogue = dialogue
         self._voice = voice
@@ -114,6 +117,8 @@ class GameSession:
         self.language = detect_language(probe, self._config.language)
         log.info("game connected: plugin v%s, language %s (probe %s)",
                  message.get("plugin_version"), self.language, probe)
+        if self._status is not None:
+            self._status.game_connected(message, self.language)
 
         lore = self._dialogue.lore
         data_dir = message.get("data_dir")
@@ -320,11 +325,27 @@ class GameSession:
 
 async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = None,
                 speech: Speech | None = None, sight: Sight | None = None, actions: Actions | None = None,
-                loaders: list[ModelLoader] | None = None) -> None:
+                loaders: list[ModelLoader] | None = None, status: Status | None = None) -> None:
+    sessions: set[GameSession] = set()
+
+    async def reload_lore() -> str:
+        lore = dialogue.lore
+        if lore is None:
+            return "lore is off"
+        lore.reload()
+        for session in sessions:  # quests the new lore depends on
+            await session.send({"type": "watch_quests", "quests": lore.watched_quests()})
+        return f"{len(lore._npcs)} NPC, {len(lore._regions)} регионов"
+
+    if status is not None:
+        loop = asyncio.get_running_loop()
+        status.reload_lore = lambda: asyncio.run_coroutine_threadsafe(reload_lore(), loop).result(timeout=30)
+
     async def on_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         log.info("connection from %s", peer)
-        session = GameSession(config, dialogue, voice, writer, speech, sight, actions, loaders)
+        session = GameSession(config, dialogue, voice, writer, speech, sight, actions, loaders, status)
+        sessions.add(session)
         tasks: set[asyncio.Task] = set()
         try:
             while line := await reader.readline():
@@ -342,6 +363,9 @@ async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = N
         finally:
             for task in tasks:
                 task.cancel()
+            sessions.discard(session)
+            if status is not None and not sessions:
+                status.game_disconnected()
             writer.close()
             log.info("connection from %s closed", peer)
 

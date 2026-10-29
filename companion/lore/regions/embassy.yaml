@@ -1,0 +1,6 @@
+id: embassy
+cell_prefixes: [2ENCREmbassy]
+
+facts:
+  - "The NCR Embassy on {TheStrip} is Ambassador {VStreetDennisCrocker}'s post. It is where the Republic pretends it is a guest in House's city and not an army at the door."
+  - "Troopers rotate through. The embassy is also where the NCR sends people it would rather the casinos did not notice."

@@ -1,0 +1,43 @@
+id: primm
+# An NPC is "in" this region when their cell's EditorID starts with a prefix,
+# or when their bio names this region as home.
+cell_prefixes: [Primm, BisonSteve, VikkiAndVance]
+
+# Quests used below (stages from FalloutNV.esm):
+#   nVPrimmDeputyConv "My Kind of Town": 25 = Deputy Beagle rescued,
+#     100 = failed, nobody left to be sheriff,
+#     110 = complete, the NCR sends Sergeant McGee,
+#     120 = complete, Meyers becomes sheriff,
+#     130 = complete, Primm Slim is reprogrammed as sheriff
+#   vNiptonVulpes "Cold, Cold Heart": 100 = the NCR has been told about the lottery
+facts:
+  - "{Primm} is a small town on the highway at the southwest edge of the Mojave, just inside Nevada. The bridge over the road splits the town."
+  - "Places in town: {VikkiAndVance}, a casino and a museum of the outlaws Vikki and Vance, tended by the cowboy robot {PrimmSlim}; {BisonSteve01} across the street, with a roller coaster out back; the sheriff's office; the house where {PrimmJohnsonNash} runs the Mojave Express; and the NCR tents west of the bridge, under {PrimmCorporalHayes}."
+  - "A few days ago a man in a checkered suit passed through with Great Khans. They were talking about a chip they had taken off a courier."
+
+  - text: >-
+      Powder Gangers from the NCR Correctional Facility up the highway have overrun the town.
+      They killed Sheriff McBain and his wife. Most people are hiding in the casino, and the town has no sheriff.
+    if: [not nVPrimmDeputyConv.completed, not nVPrimmDeputyConv.done(100)]
+  - text: "{PrimmDeputy} was dragged into {BisonSteve01} and is still held there."
+    if: [not nVPrimmDeputyConv.done(25), not nVPrimmDeputyConv.completed, not nVPrimmDeputyConv.done(100)]
+  - text: >-
+      {PrimmDeputy} is free, but {Primm} still has no one keeping the peace. People talk about
+      {NCRCFMeyers}, an ex-sheriff locked up at the prison, about asking the NCR, or about reprogramming {PrimmSlim}.
+    if: [nVPrimmDeputyConv.done(25), not nVPrimmDeputyConv.completed, not nVPrimmDeputyConv.done(100)]
+  - text: >-
+      {PrimmCorporalHayes} is camped west of the bridge with too few soldiers and too few guns.
+      He will not put {Primm} under NCR protection unless more troops come from {MojaveOutpost}.
+    if: not nVPrimmDeputyConv.done(110)
+  - text: >-
+      The NCR took {Primm} in hand. {PrimmLanceCorporalMcGee} is sheriff, rangers are his deputies,
+      and the town is under Republic law and taxes.
+    if: nVPrimmDeputyConv.done(110)
+  - text: "{NCRCFMeyers} is sheriff. He brought a few convicts he trusts, and the Powder Gangers no longer run the street."
+    if: nVPrimmDeputyConv.done(120)
+  - text: "{PrimmSlim} was reprogrammed to act as sheriff. Strange as that is, the street is quiet."
+    if: nVPrimmDeputyConv.done(130)
+  - text: "Every person who might have kept the peace is dead. {Primm} still has no sheriff."
+    if: nVPrimmDeputyConv.done(100)
+  - text: "Word has come that Caesar's Legion massacred {Nipton}."
+    if: vNiptonVulpes.done(100)

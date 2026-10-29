@@ -1,0 +1,19 @@
+id: mojaveoutpost
+# Quests (stages from FalloutNV.esm):
+#   vMojave "Eyes on the road" (Jackson): 40 = complete, the road north is clear
+#   vMojaveGhost "Eyes on the Prize": 10 = scout Nipton, 100 = complete, Ghost has the news
+#   nVPrimmDeputyConv 110 = Knight has sent troops to Primm
+cell_prefixes: [MojaveOutpost]
+facts:
+  - "{MojaveOutpost} is the last NCR post on the California line, astride the highway. It is supposed to keep caravans safe. It cannot spare the soldiers, so the caravans sit here."
+  - "{vMOMajorKnight} commands the post. {vMORangerJackson} runs the day to day from the headquarters. {vMORangerGhost} watches from the barracks roof. {vMOLacey} keeps the bar. {RoseofSharonCassidy} drinks there and will not roll a wagon until the road is clear."
+  - text: "The road north is crawling with things that eat pack animals. {vMORangerJackson} wants it cleared before another caravan goes out."
+    if: not vMojave.completed
+  - text: "The road north has been cleared. Caravans can move again."
+    if: vMojave.completed
+  - text: "{vMORangerGhost} has seen smoke over {Nipton} and empty roads. She wants the town hall checked. She is not allowed to leave her post to look."
+    if: not vMojaveGhost.done(100)
+  - text: "{vMORangerGhost} has the news from {Nipton}: Caesar's Legion burned the town. They are farther west than the post expected, and she still cannot go after them."
+    if: vMojaveGhost.done(100)
+  - text: "{vMOMajorKnight} has sent a detachment to {Primm}."
+    if: nVPrimmDeputyConv.done(110)

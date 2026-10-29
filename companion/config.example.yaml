@@ -4,6 +4,12 @@ server:
   host: 127.0.0.1
   port: 8765            # must match Port in Data\NVSE\Plugins\FNVAI.ini
 
+# Settings panel in the browser: http://127.0.0.1:8766 (status, these settings, the lore library)
+web:
+  enabled: true
+  port: 8766
+  open_browser: false              # open the panel when the companion starts
+
 # auto = detect from the game's localization; or force a code: ru, en, de, fr, ...
 language: auto
 
@@ -54,12 +60,44 @@ voice:
 
 tts:
   enabled: true
-  # NPC voices are cloned from the game's own voice acting with XTTS-v2. Its weights are under the
-  # Coqui Public Model License (non-commercial use only): https://coqui.ai/cpml
-  # Nothing is downloaded (~1.8 GB) until you accept it here.
+  # Who voices NPCs:
+  #   xtts               XTTS-v2 here: clones each NPC's voice from the game's voice acting (GPU, ~2 GB VRAM)
+  #   xtts_server        the same, in a separate xtts-api-server (another PC, or outside this process)
+  #   silero             Silero: Russian with correct stress and ё, a few preset voices, fine on the CPU
+  #   edge               Microsoft Edge online voices: free, no key (pip install edge-tts)
+  #   openai_compatible  /v1/audio/speech: OpenAI, Kokoro-FastAPI, openedai-speech, LocalAI...
+  #   elevenlabs         ElevenLabs: voices from your library, or clones of the game's voices
+  # Preset-voice engines take `voices:`: a list per sex (each voice type keeps one pick from it),
+  # and/or a voice per game voice type, e.g. {male: [onyx, echo], female: [nova], MaleOld01: ash}.
+  engine: xtts
+
+  # xtts: the weights are under the Coqui Public Model License (non-commercial use only):
+  # https://coqui.ai/cpml. Nothing is downloaded (~1.8 GB) until you accept it here.
   accept_coqui_license: false
-  device: cuda                     # ~2 GB VRAM
-  temperature: 0.7                 # lower = steadier, higher = more expressive
+  device: cuda                     # xtts and silero; silero runs well on cpu
+  temperature: 0.7                 # xtts: lower = steadier, higher = more expressive
+
+  xtts_server:                     # github.com/daswer123/xtts-api-server; must see this PC's disk
+    base_url: http://localhost:8020
+  silero:                          # models.silero.ai, CC BY-NC-SA 4.0 (non-commercial); ~100 MB download
+    voices:
+      ru: {male: [aidar, eugene], female: [baya, kseniya, xenia]}
+  edge:
+    vary: true                     # few voices per language: give each voice type its own pitch and pace
+    # voices: {ru: {male: [ru-RU-DmitryNeural], female: [ru-RU-SvetlanaNeural, ru-RU-DariyaNeural]}}
+  openai_compatible:
+    base_url: https://api.openai.com/v1   # Kokoro-FastAPI: http://localhost:8880/v1, api_key_env: ""
+    api_key_env: OPENAI_API_KEY
+    model: gpt-4o-mini-tts                # Kokoro: kokoro
+    voices: {male: [onyx, echo, ash], female: [nova, shimmer, coral]}
+    # instructions: "Speak like a weary wasteland settler."   # gpt-4o-mini-tts only
+  elevenlabs:
+    api_key_env: ELEVENLABS_API_KEY
+    model: eleven_multilingual_v2
+    clone_game_voices: false       # true: clone each game voice type on first use (paid plan; uploads
+                                   # the game's lines to ElevenLabs). Otherwise list voice IDs:
+    voices: {male: [], female: []}
+
   output: game                     # game: voices come from the NPC in the game (3D, game volume, pause)
                                    # companion: through this computer's sound output instead
   output_device: ""                # output: companion only; "" = system default sound output

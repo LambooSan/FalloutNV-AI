@@ -1,0 +1,17 @@
+id: novac
+# An NPC is "in" this region when their cell's EditorID starts with a prefix,
+# or when their bio names this region as home.
+cell_prefixes: [Novac]
+
+# Quests used below (stages from FalloutNV.esm):
+#   VMS01 "Come Fly With Me": completed = the ghouls are gone and the rockets have flown or crashed
+#   VMS39 "I Forgot to Remember to Forget": 10 = Boone is bound for Bitter Springs, 70 = complete
+facts:
+  - "{Novac} is a small highway town south of Helios One, built around a giant dinosaur, Dinky. People get by selling scrap from the old rocket works to the west."
+  - "Places people mean: the Dino Dee-lite motel, run by {JeannieMayCrawford}; {NovacGiftShop}, in the dinosaur's belly, run by {CliffBriscoe}; {NovacMcBrideHouse}, a brahmin ranch; and {NovacNoBarksShack}."
+  - "{CraigBoone} watches the road from Dinky's mouth at night, and {MannyVargas} has the day shift. Caesar's Legion holds Nelson to the east. If the watch comes down, the town is open."
+  - "Ghouls have occupied {REPCONN}, the old rocket test site west of town, and the scrap there is what {Novac} lives on. Something is also killing the McBride brahmin at night, one a night, shot and left where it fell."
+  - text: "The ghouls are gone from {REPCONN}, and the rockets have left the ground. {Novac} can pick over the site again."
+    if: VMS01.completed
+  - text: "{MannyVargas} says the man in the checkered suit left with Great Khans toward {BoulderCity}."
+    if: VMS01.completed

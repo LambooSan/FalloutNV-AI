@@ -9,6 +9,52 @@ names:
   GoodspringsCemetery: FalloutNV.esm:1088F6
   Primm: FalloutNV.esm:0CDF46
   Nipton: FalloutNV.esm:0CDF13
+  Novac: FalloutNV.esm:09289B
+  MojaveOutpost: FalloutNV.esm:0CDF4F
+  CaliforniaSunset: FalloutNV.esm:0E3939
+  BoulderCity: FalloutNV.esm:0CDF06
+  Sloan: FalloutNV.esm:0E62DF
+  Quarry: FalloutNV.esm:0CDF17
+  Jacobstown: FalloutNV.esm:0CDF57
+  Nellis: FalloutNV.esm:0CDEFA
+  REPCONN: FalloutNV.esm:092898
+  Freeside: FalloutNV.esm:10BEEA
+  MormonFort: FalloutNV.esm:12D94E
+  TheStrip: FalloutNV.esm:13B308
+  Lucky38: FalloutNV.esm:16D714
+  HiddenValley: FalloutNV.esm:0CDA74
+  Vault3: FalloutNV.esm:0CDF2A
+  Vault11: FalloutNV.esm:0CDF00
+  Vault19: FalloutNV.esm:0CDF52
+  Vault22: FalloutNV.esm:0CDF24
+  Vault34: FalloutNV.esm:0CDEFC
+  Helios: FalloutNV.esm:0CDEFD
+  Searchlight: FalloutNV.esm:0CDF02
+  Techatticup: FalloutNV.esm:0CDF03
+  Nelson: FalloutNV.esm:0CDF04
+  CampGolf: FalloutNV.esm:0CDF05
+  ForlornHope: FalloutNV.esm:0CDF08
+  BitterSprings: FalloutNV.esm:0CDF0A
+  TheFort: FalloutNV.esm:0CDF0D
+  RedRock: FalloutNV.esm:0CDF53
+  Trading188: FalloutNV.esm:0E7795
+  CrimsonCaravan: FalloutNV.esm:0EEC30
+  MedicalClinic: FalloutNV.esm:0F05DB
+  GunRunners: FalloutNV.esm:0F2EA8
+  Aerotech: FalloutNV.esm:0F3088
+  McCarran: FalloutNV.esm:0F3775
+  GrubnGo: FalloutNV.esm:0F4CBD
+  SamsonRock: FalloutNV.esm:0F81C2
+  Cottonwood: FalloutNV.esm:12B3C7
+  HooverDam: FalloutNV.esm:135E5F
+  GibsonScrap: FalloutNV.esm:090A7C
+  BrocFlower: FalloutNV.esm:15A943
+  RedRockDrugLab: FalloutNV.esm:15E8AF
+  NiptonPitStop: FalloutNV.esm:153942
+  NorthernPassage: FalloutNV.esm:157F7D
+  Zion: honesthearts.esm:00683B
+  BigMT: oldworldblues.esm:000E81
+  TheDivide: lonesomeroad.esm:002C7E
 
 # How the localization names things that appear in lore text only in English. Added to the
 # prompt for that language so the model uses the game's terms instead of its own translation.
@@ -28,6 +74,22 @@ glossary:
     Securitron: секьюритрон
     The Chairmen: Председатели
     caps: крышки
+    Mojave Express: Мохавский экспресс
+    NCR Correctional Facility: исправительное учреждение НКР
+    platinum chip: платиновая фишка
+    Dinky: Динки
+    Dino Dee-lite: «Дино дилайт»
+    Helios One: ГЕЛИОС Один
+    Bitter Springs: Биттер-Спрингс
+    Lake Mead: озеро Мид
+    Nelson: Нельсон
+    Westside: Вестсайд
+    North Vegas: Северный Вегас
+    Omerta: Омерта
+    White Glove Society: общество «Белая перчатка»
+    Van Graffs: Ван Граффы
+    Sierra Madre: Сьерра-Мадре
+    Higgs Village: посёлок Хиггса
 
 # Everyday wasteland words the speech recognizer should expect (it mishears rare ones,
 # e.g. "гекконов" -> "Магиконов"). Local names are added automatically from the lore.

@@ -1,0 +1,7 @@
+id: campgolf
+cell_prefixes: [CampGolf, 2CCampGolf]
+
+facts:
+  - "{CampGolf} is the NCR Ranger headquarters, in the ruins of a pre-war resort on Lake Mead. Chief Ranger Hanlon commands from the hotel."
+  - "Most of the Rangers are out on the stations. What is left at the camp includes a misfit squad with a bad reputation and a tired doctor."
+  - "The lake and the hills around the camp are full of wildlife. Recruits get sent out to walk the shore."

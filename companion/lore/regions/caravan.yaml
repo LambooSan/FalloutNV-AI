@@ -1,0 +1,6 @@
+id: caravan
+cell_prefixes: [CrimsonCaravan]
+
+facts:
+  - "The Crimson Caravan Company compound sits outside {Freeside}. {AliceMcLafferty} runs the Mojave branch. Brahmin, guards and a long book of contracts."
+  - "{CrimsonCaravanBlake} handles the day-to-day buying. The company wants every rival caravan either hired or gone."

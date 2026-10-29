@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from .esm import FormIndex
-from .tts import OUTPUT_RATE
+from .tts import OUTPUT_RATE, Voice
 from .voices import VoiceLibrary
 
 log = logging.getLogger(__name__)
@@ -191,11 +191,14 @@ class Speech:
     async def say(self, npc: dict, text: str, language: str, index: FormIndex) -> None:
         if not self.ready:
             return
-        voice = self.voice_for(npc, index)
-        reference = await self._reference(voice, bool(npc.get("female")))
-        if reference is None:
-            log.warning("no voice for %s (%s)", npc.get("name"), voice)
-            return
+        voice_type, female = self.voice_for(npc, index), bool(npc.get("female"))
+        reference = None
+        if getattr(self._engine, "clones", True):
+            reference = await self._reference(voice_type, female)
+            if reference is None:
+                log.warning("no voice for %s (%s)", npc.get("name"), voice_type)
+                return
+        voice = Voice(voice_type, female, reference)
         generation = self._player.generation
         # In-game playback starts the NPC's gestures itself, exactly when the clip starts.
         on_start = None
@@ -205,7 +208,7 @@ class Speech:
             if self._player.generation != generation:
                 return  # interrupted: don't keep synthesizing
             try:
-                audio = await asyncio.to_thread(self._engine.synthesize, chunk, reference, language)
+                audio = await asyncio.to_thread(self._engine.synthesize, chunk, voice, language)
             except Exception:
                 log.exception("speech synthesis failed for %r", chunk)
                 return

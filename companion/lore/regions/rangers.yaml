@@ -1,0 +1,6 @@
+id: rangers
+cell_prefixes: [RSAlpha, RSBravo, RSCharlie, RSDelta, RSEcho, RSFoxtrot]
+
+facts:
+  - "Ranger stations are small NCR posts scattered through the Mojave. A ranger and a comms officer, a radio to {CampGolf}, and more desert than backup."
+  - "They log traffic, hunt raiders and run out of water. If a station goes quiet, Golf notices late."

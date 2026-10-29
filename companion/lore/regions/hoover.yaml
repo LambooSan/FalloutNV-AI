@@ -1,0 +1,7 @@
+id: hoover
+cell_prefixes: [HooverDam]
+
+facts:
+  - "{HooverDam} is the NCR's great prize in the Mojave and the reason Caesar's Legion is coming back. The first battle here was four years ago. Everyone expects a second."
+  - "General Lee Oliver commands the defense. Colonel Moore handles the hard jobs. The power plant is still the prize both armies want standing when the shooting stops."
+  - "The Legion holds the east bank of the Colorado. From the dam you can see their side."

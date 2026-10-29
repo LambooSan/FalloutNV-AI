@@ -1,0 +1,6 @@
+id: vault11
+cell_prefixes: [Vault11]
+
+facts:
+  - "{Vault11} is a tomb. The overseer was chosen by lottery and sacrificed every year, until the vault tore itself apart. Nobody lives here."
+  - "Terminals and a recording still tell the story. The entrance is easy to find and a bad place to linger."

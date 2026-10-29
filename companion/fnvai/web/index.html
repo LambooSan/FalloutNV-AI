@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FNVAI — настройки</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230D0B06'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23FFB641'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ground: #0D0B06; --accent: #FFB641; --dim: #d9a03b; --mute: #b3843a;
+  --line: rgba(255,182,65,.3); --fill: rgba(255,182,65,.07); --fill2: rgba(255,182,65,.16);
+  --err: #FF8A66; --ok: #4CF58A;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--accent); font: 13.5px/1.5 "IBM Plex Mono", Consolas, monospace; }
+.wrap { max-width: 1360px; margin: 0 auto; padding: 0 24px 48px; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 18px 0 14px; border-bottom: 1px solid var(--line); }
+.logo { font: 600 27px Oswald, Impact, sans-serif; letter-spacing: .1em; }
+.logo small { font: 13px "IBM Plex Mono", monospace; color: var(--mute); letter-spacing: .14em; text-transform: uppercase; margin-left: 12px; }
+.pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border: 1px solid var(--line); font-size: 12px; }
+.dot { width: 8px; height: 8px; background: var(--mute); }
+.dot.ready { background: var(--ok); } .dot.error { background: var(--err); } .dot.off { background: transparent; border: 1px solid var(--mute); }
+nav { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); padding-top: 10px; }
+nav button { min-height: 40px; padding: 0 16px; font: 500 15px Oswald, Impact, sans-serif; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--dim); background: none; border: 0; border-bottom: 3px solid transparent; cursor: pointer; }
+nav button[aria-selected="true"] { color: var(--accent); background: var(--fill2); border-bottom-color: var(--accent); }
+h1 { font: 600 32px Oswald, Impact, sans-serif; letter-spacing: .06em; text-transform: uppercase; margin: 22px 0 4px; }
+h2 { font: 500 17px Oswald, Impact, sans-serif; letter-spacing: .12em; text-transform: uppercase; margin: 0; }
+p.lead { color: var(--dim); margin: 0 0 20px; max-width: 900px; }
+.box { border: 1px solid var(--line); margin-bottom: 16px; }
+.box > .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.box > .body { padding: 14px 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(234px, 1fr)); gap: 12px 18px; }
+.cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.cols > * { min-width: 0; }
+label.f { display: flex; flex-direction: column; gap: 4px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--mute); }
+label.f .hint { text-transform: none; letter-spacing: 0; font-size: 11px; }
+label.c { display: flex; align-items: center; gap: 9px; min-height: 36px; cursor: pointer; }
+input[type=text], input[type=number], select, textarea {
+  font: inherit; font-size: 13.5px; color: var(--accent); background: var(--ground); border: 1px solid var(--line); padding: 0 9px; min-height: 36px; letter-spacing: 0; text-transform: none; width: 100%; }
+input::placeholder { color: var(--mute); opacity: .7; }
+input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+textarea { padding: 10px; resize: vertical; line-height: 1.55; tab-size: 2; white-space: pre; }
+button.b { min-height: 36px; padding: 0 14px; font: 600 12px "IBM Plex Mono", monospace; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--accent); background: none; border: 1px solid var(--accent); cursor: pointer; }
+button.b.main { color: var(--ground); background: var(--accent); }
+button.b:disabled { opacity: .5; cursor: wait; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+td, th { padding: 7px 9px; text-align: left; border-top: 1px solid var(--line); vertical-align: top; }
+th { color: var(--mute); font-weight: 400; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; border-top: 0; }
+pre.out { margin: 0; padding: 12px 16px; max-height: 420px; overflow: auto; font: 12px/1.55 "IBM Plex Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); }
+pre.out .e { color: var(--err); } pre.out .w { color: var(--accent); }
+.files { flex: 1 1 260px; max-width: 340px; position: sticky; top: 12px; display: flex; flex-direction: column; max-height: calc(100vh - 24px); }
+.files .list { overflow-y: auto; padding-bottom: 10px; min-height: 0; }
+.files .filter { padding: 9px 16px; border-bottom: 1px solid var(--line); }
+* { scrollbar-color: var(--mute) var(--ground); }
+/* YAML editor: a highlighted copy under a transparent textarea, same font, padding and wrapping */
+.code { position: relative; height: calc(100vh - 140px); min-height: 360px; }
+.code pre, .code textarea { position: absolute; inset: 0; margin: 0; padding: 11px 13px; border: 0; font: 12.5px/1.6 "IBM Plex Mono", Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; overflow-y: scroll; letter-spacing: 0; }
+.code pre { color: var(--dim); pointer-events: none; overflow-x: hidden; }
+.code textarea { color: transparent; background: transparent; caret-color: var(--accent); resize: none; min-height: 0; }
+.code textarea::selection { background: rgba(255,182,65,.35); color: transparent; }
+.y-c { color: #8a7650; font-style: italic; } .y-k { color: var(--accent); font-weight: 600; } .y-d { color: var(--mute); }
+.y-s { color: #E8E2D0; } .y-p { color: #4CF58A; } .y-q { color: #5FD4FF; } .y-n { color: #5FD4FF; }
+.y-g { color: var(--err); text-decoration: underline wavy; } .y-b { color: var(--mute); }
+.files .group { padding: 9px 16px 4px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--mute); }
+.files button { display: block; width: 100%; text-align: left; padding: 5px 16px; font: inherit; font-size: 12.5px; color: var(--dim); background: none; border: 0; cursor: pointer; }
+.files button.npc { padding-left: 30px; font-size: 12px; color: var(--mute); }
+.files button[aria-current="true"] { color: var(--accent); background: var(--fill2); }
+.editor { flex: 999 1 640px; }
+.muted { color: var(--mute); } .err { color: var(--err); } .ok { color: var(--ok); }
+#toast { position: fixed; right: 16px; bottom: 16px; max-width: min(520px, calc(100vw - 32px)); padding: 12px 16px; background: var(--ground);
+  border: 1px solid var(--accent); display: none; white-space: pre-wrap; z-index: 9; }
+#toast.err { border-color: var(--err); color: var(--err); }
+.savebar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 0; background: var(--ground); border-top: 1px solid var(--line); }
+[hidden] { display: none !important; }
+@media (max-width: 640px) { .wrap { padding: 0 16px 40px; } .files { max-width: none; } h1 { font-size: 28px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="logo">FNVAI<small>Терминал настроек мода</small></div>
+  <div class="row" id="pills"></div>
+</header>
+<nav role="tablist" id="tabs"></nav>
+
+<section data-tab="status">
+  <h1>Статус</h1>
+  <p class="lead">Что сейчас работает в компаньоне. Обновляется само.</p>
+  <div class="cols">
+    <div class="box" style="flex: 1 1 420px"><div class="head"><h2>Части</h2></div><div class="body"><table id="parts"></table></div></div>
+    <div class="box" style="flex: 1 1 520px"><div class="head"><h2>Модели</h2></div><div class="body"><table id="models"></table></div></div>
+  </div>
+  <div class="box"><div class="head"><h2>Журнал</h2><span class="muted" id="uptime"></span></div><pre class="out" id="log"></pre></div>
+</section>
+
+<section data-tab="models" hidden>
+  <h1>Модели по ролям</h1>
+  <p class="lead">Каждая роль берёт «Основную» модель и меняет только то, что заполнено. Пустое поле — как у основной.</p>
+  <div id="model-forms"></div>
+</section>
+
+<section data-tab="voice" hidden>
+  <h1>Голос и зрение</h1>
+  <p class="lead">Распознавание речи игрока, озвучка NPC (XTTS-v2) и то, как NPC смотрят на игру.</p>
+  <div id="voice-forms"></div>
+</section>
+
+<section data-tab="talk" hidden>
+  <h1>Разговор</h1>
+  <p class="lead">Кто слышит и кто отвечает. Расстояния в единицах игры: 1000 — около 14 м.</p>
+  <div id="talk-forms"></div>
+</section>
+
+<section data-tab="lore" hidden>
+  <h1>Знания</h1>
+  <p class="lead">Библиотека <code>companion/lore</code>: мир, регионы, персонажи. Формат — docs/lore-format.md. После правки нажмите «Применить» — компаньон перечитает файлы без перезапуска.</p>
+  <div class="cols">
+    <div class="box files"><div class="head"><h2>Файлы</h2><span class="muted" id="files-count"></span></div>
+      <div class="filter"><input type="text" id="files-filter" placeholder="Найти файл или NPC" aria-label="Найти файл или NPC"></div>
+      <div class="list" id="files"></div></div>
+    <div class="editor">
+      <div class="box">
+        <div class="head"><h2 id="file-title">Файл не выбран</h2>
+          <div class="row">
+            <button class="b" id="save-file" disabled>Сохранить</button>
+            <button class="b main" id="reload-lore">Применить</button>
+          </div>
+        </div>
+        <div class="code"><pre id="highlight" aria-hidden="true"></pre><textarea id="text" spellcheck="false" aria-label="Текст файла"></textarea></div>
+      </div>
+      <div class="box">
+        <div class="head"><h2>Проверка</h2>
+          <div class="row" style="flex: 1 1 360px; justify-content: flex-end">
+            <label class="f" style="flex: 1 1 260px">Папка Data игры<input type="text" id="data-dir" placeholder="D:/Game/FNVEE/Data"></label>
+            <button class="b" id="check">Проверить библиотеку</button>
+          </div>
+        </div>
+        <pre class="out" id="check-out">Ищет неизвестных NPC, квесты, предметы и регионы, незаполненные [...] и имена без перевода.</pre>
+      </div>
+      <div class="box">
+        <div class="head"><h2>Заготовки из игры</h2></div>
+        <div class="body">
+          <div class="row">
+            <label class="f" style="flex: 0 0 180px">Искать по<select id="stub-mode">
+              <option value="edid">началу EditorID</option><option value="name">части имени</option><option value="near">месту</option></select></label>
+            <label class="f" style="flex: 1 1 200px">Строка<input type="text" id="stub-query" placeholder="Primm"></label>
+            <label class="c"><input type="checkbox" id="stub-generic">Массовка и трупы</label>
+            <button class="b" id="stub-find">Найти</button>
+          </div>
+          <div class="row" style="margin-top: 12px">
+            <label class="f" style="flex: 1 1 240px">Добавить в файл lore/npcs/<input type="text" id="stub-file" placeholder="primm.yaml"></label>
+            <button class="b main" id="stub-add">Добавить заготовки</button>
+          </div>
+        </div>
+        <pre class="out" id="stub-out">Генератор пишет для каждого NPC ключ и комментарий: имя, пол, раса, голос, фракции, где стоит. Уже описанные пропускаются.</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="savebar" id="savebar" hidden>
+  <button class="b main" id="save-config">Сохранить config.yaml</button>
+  <span class="muted" id="config-path"></span>
+  <span class="muted">Применится после перезапуска компаньона. Прошлая версия — config.yaml.bak.</span>
+</div>
+</div>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+async function api(path, body, timeoutMs) {
+  const options = body === undefined ? {} :
+    {method: "POST", headers: {"Content-Type": "application/json", "X-FNVAI": "1"}, body: JSON.stringify(body)};
+  if (timeoutMs) options.signal = AbortSignal.timeout(timeoutMs);
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error("Компаньон не отвечает (занят загрузкой моделей или закрыт). Попробуйте ещё раз."); }
+  const data = await response.json().catch(() => ({error: response.statusText}));
+  if (!response.ok || data.error) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+let toastTimer;
+function toast(text, bad) {
+  const t = $("toast");
+  t.textContent = text; t.className = bad ? "err" : ""; t.style.display = "block";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", bad ? 9000 : 3500);
+}
+
+async function busy(button, work) {
+  button.disabled = true;
+  try { return await work(); } catch (e) { toast(e.message, true); } finally { button.disabled = false; }
+}
+
+// ---- tabs ----
+const TABS = [["status", "Статус"], ["models", "Модели"], ["voice", "Голос и зрение"], ["talk", "Разговор"], ["lore", "Знания"]];
+const SETTINGS_TABS = ["models", "voice", "talk"];
+function showTab(id) {
+  for (const b of $("tabs").children) b.setAttribute("aria-selected", b.dataset.id === id);
+  for (const s of document.querySelectorAll("section[data-tab]")) s.hidden = s.dataset.tab !== id;
+  $("savebar").hidden = !SETTINGS_TABS.includes(id);
+  history.replaceState(null, "", "#" + id);
+  if (id === "lore" && !loreLoaded) loadLore();
+}
+for (const [id, label] of TABS) {
+  const b = document.createElement("button");
+  b.role = "tab"; b.dataset.id = id; b.textContent = label; b.onclick = () => showTab(id);
+  $("tabs").append(b);
+}
+
+// ---- status ----
+const STATE = {ready: "работает", error: "ошибка", off: "выключено"};
+// One request at a time: while the companion is frozen (loading Whisper holds the whole process),
+// piling up requests only gets them refused.
+async function pollStatus() {
+  const ok = await refreshStatus();
+  if (ok && !config) loadConfig();
+  if (ok && loreLoaded === "failed") loadLore();
+  setTimeout(pollStatus, ok ? 3000 : 5000);
+}
+async function refreshStatus() {
+  let s;
+  try { s = await api("/api/status", undefined, 8000); }
+  catch { $("pills").innerHTML = pill("error", "Компаньон не отвечает: занят загрузкой или закрыт"); return false; }
+  $("pills").innerHTML = pill("ready", "Компаньон") +
+    pill(s.game.connected ? "ready" : "off", s.game.connected ? `Игра подключена · ${s.game.language}` : "Игра не подключена");
+  const parts = [["Голосовой ввод", s.voice], ["Озвучка NPC", s.tts], ["Зрение", s.vision], ["Действия", s.actions]];
+  $("parts").innerHTML = parts.map(([name, p]) =>
+    `<tr><td><span class="pill" style="border:0;padding:0"><span class="dot ${p.state}"></span>${name}</span></td>` +
+    `<td>${STATE[p.state] || p.state}${p.detail ? `<br><span class="muted">${esc(p.detail)}</span>` : ""}</td></tr>`).join("") +
+    `<tr><td>Игра</td><td>${s.game.connected ? `плагин v${esc(s.game.plugin_version)}<br><span class="muted">${esc(s.game.data_dir)}</span>` : "ждём подключения"}</td></tr>`;
+  $("models").innerHTML = "<tr><th>Роль</th><th>Модель</th><th>Сервер</th></tr>" + s.models.map((m) =>
+    `<tr><td>${esc(ROLE_NAMES[m.role] || m.role)}</td><td>${esc(m.model || m.provider)}</td><td class="muted">${esc(m.base_url)}</td></tr>`).join("");
+  const log = $("log"), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+  log.innerHTML = s.log.map((l) => {
+    const cls = / (ERROR|CRITICAL) /.test(l) ? "e" : / WARNING /.test(l) ? "w" : "";
+    return cls ? `<span class="${cls}">${esc(l)}</span>` : esc(l);
+  }).join("\n");
+  if (atBottom) log.scrollTop = log.scrollHeight;
+  const h = Math.floor(s.uptime / 3600), m = Math.floor(s.uptime / 60) % 60;
+  $("uptime").textContent = `работает ${h ? h + " ч " : ""}${m} мин`;
+  return true;
+}
+const pill = (state, text) => `<span class="pill"><span class="dot ${state}"></span>${esc(text)}</span>`;
+
+// ---- settings forms ----
+const ROLE_NAMES = {default: "Основная", dialogue: "Персонажи и реплики", actions: "Действия", lore: "Знания о мире", vision: "Зрение"};
+const ROLE_ABOUT = {
+  default: "Её берут все роли, если не задано своё.",
+  dialogue: "Пишет реплики NPC.",
+  actions: "Решает, что NPC делает после реплики. Хватит маленькой быстрой модели.",
+  lore: "Будет писать биографии NPC, которых нет в библиотеке.",
+  vision: "Смотрит на кадр игры. Должна принимать изображения.",
+};
+const EFFORT = [["", "не отправлять"], ["none", "none — без рассуждений"], ["low", "low"], ["medium", "medium"], ["high", "high"]];
+const MODEL_FIELDS = [
+  {k: "provider", label: "Провайдер", options: [["openai_compatible", "OpenAI-совместимый"], ["mock", "mock — без модели"]], defaultOnly: true},
+  {k: "base_url", label: "Адрес сервера", hint: "LM Studio / Bionic: http://localhost:11434/v1"},
+  {k: "model", label: "Модель", models: true},
+  {k: "api_key_env", label: "Переменная с ключом", hint: "пусто для локального сервера"},
+  {k: "temperature", label: "Температура", num: true, step: 0.05},
+  {k: "max_tokens", label: "Макс. токенов", num: true},
+  {k: "timeout_seconds", label: "Таймаут, с", num: true},
+  {k: "reasoning_effort", label: "Рассуждения", options: EFFORT},
+  {k: "context_length", label: "Контекст при загрузке", num: true, hint: "LM Studio / Bionic"},
+  {k: "autoload", label: "Загружать модель сама", bool: true, defaultOnly: true},
+  {k: "unload_other_models", label: "Выгружать лишние модели", bool: true, defaultOnly: true},
+];
+const SECTIONS = {
+  voice: [
+    {path: "voice", title: "Голос игрока", about: "Push-to-talk, распознавание faster-whisper.", fields: [
+      {k: "enabled", label: "Включено", bool: true},
+      {k: "input_device", label: "Микрофон", hint: "пусто — системный, иначе часть названия"},
+      {k: "stt_model", label: "Модель Whisper", options: ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"].map((v) => [v, v])},
+      {k: "stt_device", label: "Устройство", options: [["cuda", "cuda — видеокарта"], ["cpu", "cpu"]]},
+      {k: "stt_compute_type", label: "Точность", options: [["int8_float16", "int8_float16 (cuda)"], ["float16", "float16 (cuda)"], ["int8", "int8 (cpu)"]]},
+    ]},
+    {path: "tts", title: "Озвучка NPC", about: "Какая служба говорит за NPC и где звучит голос.", fields: [
+      {k: "enabled", label: "Включено", bool: true},
+      {k: "engine", label: "Служба", rerender: true, options: [
+        ["xtts", "XTTS-v2"], ["xtts_server", "XTTS-v2, сервер"], ["silero", "Silero"],
+        ["edge", "Microsoft Edge"], ["openai_compatible", "OpenAI-совместимый"], ["elevenlabs", "ElevenLabs"]],
+        hint: "подробности — в блоке ниже"},
+      {k: "output", label: "Где звучит", options: [["game", "в игре, от NPC"], ["companion", "в колонках компьютера"]]},
+      {k: "output_device", label: "Устройство вывода", hint: "только для «в колонках»"},
+      {k: "volume", label: "Громкость", num: true, step: 0.1},
+    ]},
+    {path: "tts", when: "xtts", title: "XTTS-v2", about: "Клонирует голос каждого NPC из озвучки игры. ~2 ГБ видеопамяти. Веса — Coqui Public Model License, только некоммерческое использование.", fields: [
+      {k: "accept_coqui_license", label: "Принимаю лицензию CPML", bool: true},
+      {k: "device", label: "Устройство", options: [["cuda", "cuda — видеокарта"], ["cpu", "cpu"]]},
+      {k: "temperature", label: "Выразительность", num: true, step: 0.05, hint: "ниже — ровнее, выше — живее и больше сбоев"},
+    ]},
+    {path: "tts.xtts_server", when: "xtts_server", title: "Сервер XTTS", about: "xtts-api-server. Образцы голоса передаются путём к файлу: сервер должен видеть диск этого ПК.", fields: [
+      {k: "base_url", label: "Адрес", def: "http://localhost:8020"},
+      {k: "timeout_seconds", label: "Таймаут, с", num: true, def: 60},
+    ]},
+    {path: "tts", when: "silero", title: "Silero", about: "Сама ставит ударения и «ё». Голоса: aidar, eugene, baya, kseniya, xenia. Лицензия CC BY-NC-SA — некоммерческое использование. Модель ~100 МБ скачается при первом запуске.", fields: [
+      {k: "device", label: "Устройство", options: [["cpu", "cpu — хватает"], ["cuda", "cuda — видеокарта"]]},
+    ]},
+    {path: "tts.edge", when: "edge", title: "Microsoft Edge", about: "Нужен интернет и пакет edge-tts (pip install edge-tts). По-русски три голоса: Дмитрий, Светлана, Дарья.", fields: [
+      {k: "vary", label: "Свой тембр и темп для каждого типа голоса", bool: true, def: true},
+    ]},
+    {path: "tts.openai_compatible", when: "openai_compatible", title: "OpenAI-совместимый сервер", about: "OpenAI, Kokoro-FastAPI (http://localhost:8880/v1, модель kokoro), openedai-speech, LocalAI.", fields: [
+      {k: "base_url", label: "Адрес", def: "https://api.openai.com/v1"},
+      {k: "api_key_env", label: "Переменная с ключом", def: "OPENAI_API_KEY", hint: "пусто для локального сервера"},
+      {k: "model", label: "Модель", def: "gpt-4o-mini-tts"},
+      {k: "speed", label: "Скорость", num: true, step: 0.05, def: 1},
+      {k: "instructions", label: "Как говорить", hint: "только gpt-4o-mini-tts"},
+    ]},
+    {path: "tts.openai_compatible.voices", when: "openai_compatible", title: "Голоса сервера", about: "Каждый тип голоса из игры получает один голос из списка — всегда один и тот же.", fields: [
+      {k: "male", label: "Мужские", list: true, def: ["onyx", "echo", "ash"]},
+      {k: "female", label: "Женские", list: true, def: ["nova", "shimmer", "coral"]},
+    ]},
+    {path: "tts.elevenlabs", when: "elevenlabs", title: "ElevenLabs", fields: [
+      {k: "api_key_env", label: "Переменная с ключом", def: "ELEVENLABS_API_KEY"},
+      {k: "model", label: "Модель", def: "eleven_multilingual_v2"},
+      {k: "clone_game_voices", label: "Клонировать голоса игры", bool: true, hint: "платный тариф; реплики игры загружаются в ElevenLabs"},
+    ]},
+    {path: "tts.elevenlabs.voices", when: "elevenlabs", title: "Голоса ElevenLabs", about: "ID голосов из вашей библиотеки, если не клонировать.", fields: [
+      {k: "male", label: "Мужские (ID через запятую)", list: true},
+      {k: "female", label: "Женские (ID через запятую)", list: true},
+    ]},
+    {path: "vision", title: "Зрение", about: "Кадр окна игры по нажатию push-to-talk. Никуда не сохраняется.", fields: [
+      {k: "enabled", label: "Включено", bool: true},
+      {k: "max_width", label: "Ширина кадра, px", num: true},
+      {k: "wait_seconds", label: "Ждать описание, с", num: true, step: 0.5},
+      {k: "timeout_seconds", label: "Таймаут модели, с", num: true},
+    ]},
+  ],
+  talk: [
+    {path: "conversation", title: "Кто участвует", fields: [
+      {k: "hearing_radius", label: "Слышат, если видят игрока", num: true},
+      {k: "close_radius", label: "Слышат даже через стену", num: true},
+      {k: "talk_radius", label: "Отвечает ближайший в", num: true, hint: "когда никого нет под прицелом"},
+      {k: "keep_partner_seconds", label: "Помнить собеседника, с", num: true},
+      {k: "interjections", label: "Упомянутые NPC вмешиваются", bool: true},
+    ]},
+    {path: "", title: "Общее", fields: [
+      {k: "language", label: "Язык", hint: "auto — по языку игры; или ru, en, de…"},
+      {k: "history_turns", label: "Помнить реплик с каждым NPC", num: true},
+      {k: "actions_enabled", label: "NPC действуют после реплик", bool: true},
+    ]},
+    {path: "server", title: "Связь с игрой", about: "Порт должен совпадать с Port в Data\\NVSE\\Plugins\\FNVAI.ini.", fields: [
+      {k: "host", label: "Адрес"}, {k: "port", label: "Порт", num: true},
+    ]},
+    {path: "web", title: "Эта панель", fields: [
+      {k: "enabled", label: "Включена", bool: true}, {k: "port", label: "Порт", num: true},
+      {k: "open_browser", label: "Открывать при запуске", bool: true},
+    ]},
+  ],
+};
+
+let config = null;
+const get = (path) => path.split(".").filter(Boolean).reduce((o, k) => (o[k] ??= {}), config);
+
+function field(obj, f, placeholder) {
+  const id = "f" + Math.random().toString(36).slice(2);
+  let value = obj[f.k] ?? f.def;
+  if (f.list && Array.isArray(value)) value = value.join(", ");
+  const hint = f.hint ? `<span class="hint">${esc(f.hint)}</span>` : "";
+  if (f.bool) return `<label class="c"><input type="checkbox" id="${id}" ${value ? "checked" : ""}>${esc(f.label)}</label>`;
+  let input;
+  if (f.options) {
+    const opts = placeholder !== undefined ? [["", `как у основной (${placeholder || "—"})`], ...f.options] : f.options;
+    input = `<select id="${id}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(value ?? "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  } else {
+    input = `<input type="${f.num ? "number" : "text"}" id="${id}" ${f.step ? `step="${f.step}"` : ""} value="${esc(value ?? "")}"` +
+      `${placeholder !== undefined ? ` placeholder="${esc(placeholder)}"` : ""}${f.models ? ` list="${id}-list"` : ""}>` +
+      (f.models ? `<datalist id="${id}-list"></datalist>` : "");
+  }
+  return `<label class="f">${esc(f.label)}${input}${hint}</label>`;
+}
+
+function bind(container, obj, fields) {
+  const inputs = container.querySelectorAll("input, select");
+  fields.forEach((f, i) => {
+    const el = inputs[i];
+    el.addEventListener(f.bool ? "change" : "input", () => {
+      if (f.bool) obj[f.k] = el.checked;
+      else if (f.list) obj[f.k] = el.value.split(",").map((v) => v.trim()).filter(Boolean);
+      else if (f.num) el.value === "" ? delete obj[f.k] : obj[f.k] = Number(el.value);
+      else obj[f.k] = el.value;
+    });
+    if (f.rerender) el.addEventListener("change", renderSettings);
+    if (f.models) el.addEventListener("focus", () => suggestModels(el, obj), {once: true});
+  });
+}
+
+async function suggestModels(input, obj) {
+  const url = obj.base_url || config.models.default.base_url;
+  try {
+    const {models} = await api("/api/models?base_url=" + encodeURIComponent(url));
+    input.list.innerHTML = models.map((m) => `<option value="${esc(m)}">`).join("");
+  } catch { /* server offline: free text still works */ }
+}
+
+function box(title, about, inner) {
+  return `<div class="box"><div class="head"><h2>${esc(title)}</h2>${about ? `<span class="muted">${esc(about)}</span>` : ""}</div><div class="body grid">${inner}</div></div>`;
+}
+
+function renderSettings() {
+  const forms = $("model-forms");
+  forms.innerHTML = "";
+  for (const role of ["default", ...Object.keys(config.models).filter((r) => r !== "default")]) {
+    const obj = config.models[role], base = config.models.default;
+    const fields = role === "default" ? MODEL_FIELDS : MODEL_FIELDS.filter((f) => !f.defaultOnly);
+    const div = document.createElement("div");
+    div.innerHTML = box(ROLE_NAMES[role] || role, ROLE_ABOUT[role],
+      fields.map((f) => field(obj, f, role === "default" ? undefined : String(base[f.k] ?? ""))).join(""));
+    forms.append(div);
+    bind(div, obj, fields);
+  }
+  for (const [tab, sections] of Object.entries(SECTIONS)) {
+    const target = $(tab === "voice" ? "voice-forms" : "talk-forms");
+    target.innerHTML = "";
+    for (const s of sections) {
+      if (s.when && config.tts.engine !== s.when) continue;
+      const div = document.createElement("div");
+      div.innerHTML = box(s.title, s.about, s.fields.map((f) => field(get(s.path), f)).join(""));
+      target.append(div);
+      bind(div, get(s.path), s.fields);
+    }
+  }
+}
+
+async function loadConfig() {
+  try {
+    const data = await api("/api/config");
+    config = data.config;
+    $("config-path").textContent = data.path;
+    renderSettings();
+  } catch (e) { $("config-path").textContent = "настройки не прочитались — повторю, когда компаньон ответит"; }
+}
+$("save-config").onclick = (ev) => busy(ev.target, async () => {
+  if (!config) throw new Error("Настройки ещё не загружены");
+  await api("/api/config", config);
+  toast("config.yaml сохранён. Перезапустите компаньон, чтобы применить.");
+});
+
+// ---- lore ----
+let loreLoaded = false, currentFile = null, savedText = "";
+async function loadLore() {
+  loreLoaded = true;
+  try {
+    const data = await api("/api/lore");
+    if (!$("data-dir").value) $("data-dir").value = data.game.data_dir || "";
+    const groups = {world: "Мир", regions: "Регионы", npcs: "Персонажи"};
+    $("files-count").textContent = data.files.length;
+    $("files").innerHTML = Object.entries(groups).map(([g, title]) =>
+      `<div class="group">${title}</div>` + data.files.filter((f) => f.group === g).map((f) =>
+        `<button data-path="${esc(f.path)}">${esc(f.path.split("/").pop())}${f.broken ? ' <span class="err">ошибка YAML</span>' : ""}</button>` +
+        (f.npcs || []).map((n) => `<button class="npc" data-path="${esc(f.path)}" data-npc="${esc(n)}">${esc(n)}</button>`).join("")
+      ).join("")).join("");
+    filterFiles();
+    for (const b of $("files").querySelectorAll("button")) b.setAttribute("aria-current", b.dataset.path === currentFile && !b.dataset.npc);
+  } catch (e) { loreLoaded = "failed"; $("files").innerHTML = `<div class="group err">${esc(e.message)}</div>`; }
+}
+function filterFiles() {
+  const needle = $("files-filter").value.trim().toLowerCase();
+  const npcMatches = (path) => [...$("files").querySelectorAll("button.npc")]
+    .some((n) => n.dataset.path === path && n.dataset.npc.toLowerCase().includes(needle));
+  let group = null, shown = 0;
+  const finish = () => { if (group) group.hidden = Boolean(needle) && !shown; };
+  for (const el of $("files").children) {
+    if (el.classList.contains("group")) { finish(); group = el; shown = 0; continue; }
+    // a file stays visible when one of its NPCs matches; NPCs show when they or their file match
+    const file = el.dataset.path.toLowerCase(), npc = (el.dataset.npc || "").toLowerCase();
+    const match = !needle || file.includes(needle) || (npc ? npc.includes(needle) : npcMatches(el.dataset.path));
+    el.hidden = !match;
+    if (match) shown++;
+  }
+  finish();
+}
+$("files-filter").addEventListener("input", filterFiles);
+
+// ---- YAML highlighting ----
+const TOKENS = /(\{[A-Za-z]\w*\}|\[[A-ZА-Я][^\]]*\]|\b[A-Za-z]\w*\.(?:done\(\d+\)|completed|running)\b)/;
+function hlText(text) {  // {Placeholders}, [unfilled gaps] left by lore_stub, quest conditions
+  return text.split(TOKENS).map((part, i) => {
+    if (i % 2 === 0) return esc(part);
+    const cls = part.startsWith("{") ? "y-p" : part.startsWith("[") ? "y-g" : "y-q";
+    return `<span class="${cls}">${esc(part)}</span>`;
+  }).join("");
+}
+function hlValue(text) {
+  return text.split(/("(?:[^"\\]|\\.)*"?|'[^']*'?)/).map((part, i) => {
+    if (i % 2) return `<span class="y-s">${hlText(part)}</span>`;
+    return hlText(part)
+      .replace(/(^|[\s[{,])(true|false|null|-?\d+(?:\.\d+)?)(?=$|[\s\]},])/g, '$1<span class="y-n">$2</span>')
+      .replace(/(^\s*)(&gt;-?|\|-?)(\s*)$/, '$1<span class="y-b">$2</span>$3');
+  }).join("");
+}
+function hlLine(line) {
+  let code = line, comment = "";
+  const hash = line.search(/(^|\s)#/);
+  if (hash >= 0 && line.slice(0, hash).split('"').length % 2 === 1) {  // not inside a quoted string
+    const at = line[hash] === "#" ? hash : hash + 1;
+    code = line.slice(0, at); comment = `<span class="y-c">${esc(line.slice(at))}</span>`;
+  }
+  const key = code.match(/^(\s*)((?:- )*)([\w.$-]+)(:)(?=\s|$)(.*)$/);
+  if (key) return key[1] + `<span class="y-d">${key[2]}</span><span class="y-k">${esc(key[3])}</span><span class="y-d">:</span>` + hlValue(key[5]) + comment;
+  const item = code.match(/^(\s*)((?:- )+)(.*)$/);
+  if (item) return item[1] + `<span class="y-d">${item[2]}</span>` + hlValue(item[3]) + comment;
+  return hlText(code) + comment;  // folded text under bio: >-
+}
+function highlight() {
+  $("highlight").innerHTML = $("text").value.split("\n").map((l) => `<span>${hlLine(l)}</span>`).join("\n") + "\n";
+  syncScroll();
+}
+function syncScroll() { $("highlight").scrollTop = $("text").scrollTop; }
+$("text").addEventListener("input", highlight);
+$("text").addEventListener("scroll", syncScroll);
+$("files").onclick = async (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.path !== currentFile) {
+    if ($("text").value !== savedText && !confirm("В открытом файле есть несохранённые правки. Открыть другой?")) return;
+    try {
+      const {text} = await api("/api/lore/file?path=" + encodeURIComponent(b.dataset.path));
+      currentFile = b.dataset.path; savedText = text; $("text").value = text; $("text").scrollTop = 0; highlight();
+      $("file-title").textContent = "lore/" + currentFile; $("save-file").disabled = false;
+    } catch (e) { return toast(e.message, true); }
+  }
+  for (const other of $("files").querySelectorAll("button")) other.setAttribute("aria-current", other === b);
+  if (b.dataset.npc) jumpTo(b.dataset.npc + ":");
+};
+function jumpTo(line) {
+  const ta = $("text"), at = ta.value.search(new RegExp("^" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "m"));
+  if (at < 0) return;
+  ta.focus({preventScroll: true}); ta.setSelectionRange(at, at + line.length);
+  const lineNo = ta.value.slice(0, at).split("\n").length;
+  const row = $("highlight").children[lineNo - 1];  // lines wrap: measure the highlighted copy
+  ta.scrollTop = Math.max(0, (row ? row.offsetTop : 0) - 60);
+  syncScroll();
+}
+async function saveFile() {
+  if (!currentFile) return;
+  await busy($("save-file"), async () => {
+    await api("/api/lore/file", {path: currentFile, text: $("text").value});
+    savedText = $("text").value;
+    toast("Сохранено. «Применить» — чтобы NPC узнали.");
+    loadLore();
+  });
+}
+$("save-file").onclick = saveFile;
+$("text").addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === "s") { ev.preventDefault(); saveFile(); }
+  if (ev.key === "Tab" && !ev.shiftKey) {  // two spaces, as YAML wants
+    ev.preventDefault();
+    const ta = ev.target, s = ta.selectionStart;
+    ta.setRangeText("  ", s, ta.selectionEnd, "end");
+    highlight();
+  }
+});
+$("reload-lore").onclick = (ev) => busy(ev.target, async () => {
+  const {summary} = await api("/api/lore/reload", {});
+  toast("Знания перечитаны: " + summary);
+});
+
+function showTool(target, result) {
+  const text = [result.out, result.err].filter(Boolean).join("\n").trim() || "(пусто)";
+  $(target).innerHTML = text.split("\n").map((l) =>
+    l.startsWith("ERR") ? `<span class="e">${esc(l)}</span>` : l.startsWith("WARN") ? `<span class="w">${esc(l)}</span>` : esc(l)).join("\n");
+}
+const toolBody = () => ({data_dir: $("data-dir").value.trim()});
+$("check").onclick = (ev) => busy(ev.target, async () => {
+  $("check-out").textContent = "Проверяю… (первый раз индексирует файлы игры, это до минуты)";
+  showTool("check-out", await api("/api/lore/check", toolBody()));
+});
+function stubBody(out) {
+  return {...toolBody(), mode: $("stub-mode").value, query: $("stub-query").value, generic: $("stub-generic").checked, out};
+}
+$("stub-find").onclick = (ev) => busy(ev.target, async () => {
+  $("stub-out").textContent = "Ищу…";
+  showTool("stub-out", await api("/api/lore/stub", stubBody()));
+});
+$("stub-add").onclick = (ev) => busy(ev.target, async () => {
+  const file = $("stub-file").value.trim();
+  if (!file) throw new Error("Укажите файл, например primm.yaml");
+  const result = await api("/api/lore/stub", stubBody(file));
+  showTool("stub-out", result);
+  if (result.code === 0) toast("Заготовки добавлены в lore/npcs/" + file);
+  loadLore();
+});
+
+window.addEventListener("beforeunload", (ev) => { if (currentFile && $("text").value !== savedText) ev.preventDefault(); });
+
+loadConfig();
+pollStatus();
+showTab(TABS.some(([id]) => "#" + id === location.hash) ? location.hash.slice(1) : "status");
+</script>
+</body>
+</html>
