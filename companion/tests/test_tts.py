@@ -9,7 +9,7 @@ import soundfile as sf
 from fnvai.config import TtsConfig
 from fnvai.esm import FormIndex
 from fnvai.speech import Speech
-from fnvai.tts import (ENGINES, ElevenLabsEngine, OpenAISpeechEngine, Voice, XttsServerEngine, create_engine,
+from fnvai.tts import (ENGINES, OUTPUT_RATE, ElevenLabsEngine, OpenAISpeechEngine, Voice, XttsServerEngine, create_engine,
                        numbers_to_words, pick_voice)
 
 
@@ -138,3 +138,195 @@ async def test_preset_engines_speak_without_a_reference_clip(tmp_path):
     speech.attach_game(tmp_path, tmp_path / "cache")  # no voice files at all
     await speech.say({"name": "Чет", "female": False}, "Заходи, у меня всё есть.", "ru", FormIndex())
     assert engine.voices == [Voice("MaleAdult01Default", False, None)]
+
+
+def tone_wav(rate=24000, seconds=0.5):
+    buffer = io.BytesIO()
+    sf.write(buffer, 0.3 * np.sin(np.linspace(0, 440 * 2 * np.pi * seconds, int(rate * seconds))).astype(np.float32),
+             rate, format="WAV")
+    return buffer.getvalue()
+
+
+class FakeRecognizer:
+    ready = True
+
+    def __init__(self, words):
+        self.words, self.heard = words, 0
+
+    def transcribe(self, audio, language, hint=""):
+        self.heard += 1
+        return self.words
+
+
+def test_qwen_adapter_gets_each_voice_once_with_the_words_of_its_clip(tmp_path):
+    from fnvai.tts import QwenServerEngine
+
+    reference = tmp_path / "fnv_maleuniquedocmitchell.wav"
+    sf.write(reference, np.zeros(24000 * 4, dtype=np.float32), 24000)
+    calls = []
+
+    def handler(request):
+        calls.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"success": True}) if request.url.path == "/voices/api/save" else \
+            httpx.Response(200, content=tone_wav())
+
+    engine = serve(QwenServerEngine("http://127.0.0.1:7861"), handler)
+    engine.transcriber = FakeRecognizer("Ну что, малыш, как самочувствие?")
+    voice = Voice("MaleUniqueDocMitchell", False, reference)
+    for _ in range(2):
+        audio = engine.synthesize("Привет, Курьер.", voice, "ru")
+    assert audio.size and float(np.abs(audio).max()) > 0.1
+    assert [path for path, _ in calls] == ["/voices/api/save", "/tts_to_audio/", "/tts_to_audio/"]
+    assert calls[0][1] == {"key": "fnv_maleuniquedocmitchell", "ref_audio": str(reference.resolve()),
+                           "ref_text": "Ну что, малыш, как самочувствие?", "db_type": "custom"}
+    assert calls[1][1] == {"text": "Привет, Курьер.", "speaker_wav": "fnv_maleuniquedocmitchell", "language": "ru"}
+    assert reference.with_suffix(".txt").read_text(encoding="utf-8") == "Ну что, малыш, как самочувствие?"
+    assert engine.transcriber.heard == 1  # the words are kept next to the clip
+
+
+def test_a_restarted_qwen_adapter_gets_our_voices_again(tmp_path):
+    from fnvai.tts import QwenServerEngine
+
+    reference = tmp_path / "fnv_maleadult01default.wav"
+    sf.write(reference, np.zeros(24000, dtype=np.float32), 24000)
+    reference.with_suffix(".txt").write_text("Слова.", encoding="utf-8")
+    known, calls = set(), []
+
+    def adapter(request):
+        body = json.loads(request.content)
+        calls.append(request.url.path)
+        if request.url.path == "/voices/api/save":
+            known.add(body["key"])
+            return httpx.Response(200, json={"success": True})
+        # an unknown voice comes back as silence
+        return httpx.Response(200, content=tone_wav() if body["speaker_wav"] in known else wav_bytes(24000, 0.5))
+
+    engine = serve(QwenServerEngine(), adapter)
+    voice = Voice("MaleAdult01Default", False, reference)
+    engine.synthesize("Раз.", voice, "ru")
+    known.clear()  # the adapter was restarted
+    audio = engine.synthesize("Два.", voice, "ru")
+    assert float(np.abs(audio).max()) > 0.1
+    assert calls == ["/voices/api/save", "/tts_to_audio/", "/tts_to_audio/", "/voices/api/save", "/tts_to_audio/"]
+    assert QwenServerEngine.remote and XttsServerEngine.remote
+
+
+def test_qwen_adapter_silence_is_an_error_not_a_mute_npc(tmp_path):
+    from fnvai.tts import QwenServerEngine
+
+    reference = tmp_path / "fnv_femaleadult01default.wav"
+    sf.write(reference, np.zeros(24000 * 4, dtype=np.float32), 24000)
+    reference.with_suffix(".txt").write_text("Слова.", encoding="utf-8")
+    engine = serve(QwenServerEngine(), lambda request: httpx.Response(200, json={}) if "voices" in request.url.path
+                   else httpx.Response(200, content=wav_bytes(24000, 0.5)))
+    with pytest.raises(RuntimeError, match="silence"):
+        engine.synthesize("Привет.", Voice("FemaleAdult01Default", True, reference), "ru")
+
+
+class FakeQwenModel:
+    """The calls QwenEngine makes on qwen_tts.Qwen3TTSModel."""
+
+    def __init__(self):
+        self.prompts, self.generated = [], []
+
+    def get_supported_languages(self):
+        return ["Auto", "Chinese", "English", "Russian"]
+
+    def create_voice_clone_prompt(self, ref_audio, ref_text, x_vector_only_mode):
+        self.prompts.append((ref_audio, ref_text, x_vector_only_mode))
+        return f"prompt:{ref_text}"
+
+    def generate_voice_clone(self, text, language, voice_clone_prompt, **generation):
+        self.generated.append((text, language, voice_clone_prompt, generation))
+        rate = 12000
+        return [np.sin(np.linspace(0, 400, rate // 2)).astype(np.float32)], rate
+
+
+def test_qwen_in_process_builds_each_voice_once_and_names_the_language(tmp_path):
+    from fnvai.tts import OUTPUT_RATE, QwenEngine
+
+    reference = tmp_path / "fnv_maleuniquedocmitchell.wav"
+    sf.write(reference, np.zeros(24000 * 4, dtype=np.float32), 24000)
+    engine = QwenEngine(temperature=0.8)
+    engine._model = model = FakeQwenModel()
+    engine._languages = {name.lower(): name for name in model.get_supported_languages()}
+    engine.transcriber = FakeRecognizer("Ну что, малыш, как самочувствие?")
+    voice = Voice("MaleUniqueDocMitchell", False, reference)
+    for _ in range(2):
+        audio = engine.synthesize(" Привет, Курьер. ", voice, "ru")
+    assert audio.size == OUTPUT_RATE // 2 and float(np.abs(audio).max()) > 0.5  # 12 kHz made 24 kHz
+    assert model.prompts == [(str(reference.resolve()), "Ну что, малыш, как самочувствие?", False)]
+    assert model.generated[0] == ("Привет, Курьер.", "Russian", "prompt:Ну что, малыш, как самочувствие?",
+                                  {"max_new_tokens": 2048, "temperature": 0.8})
+    assert engine.transcriber.heard == 1
+    assert engine.language("ja") == "Auto"  # this model has no Japanese
+
+
+def test_qwen_in_process_without_the_package_says_how_to_install(monkeypatch):
+    import sys
+
+    from fnvai.tts import QwenEngine
+
+    monkeypatch.setitem(sys.modules, "qwen_tts", None)
+    monkeypatch.setitem(sys.modules, "faster_qwen3_tts", None)
+    with pytest.raises(RuntimeError, match="pip install faster-qwen3-tts"):
+        QwenEngine(device="cpu").load()
+    with pytest.raises(RuntimeError, match="pip install faster-qwen3-tts"):
+        QwenEngine(device="cuda", backend="faster").load()
+
+
+class FakeFaster(FakeQwenModel):
+    """faster_qwen3_tts.FasterQwen3TTS: CUDA graphs around the same model, which it keeps as .model."""
+    loaded = []
+
+    def __init__(self):
+        super().__init__()
+        self.model, self.warm = FakeQwenModel(), False
+
+    @classmethod
+    def from_pretrained(cls, name, **options):
+        cls.loaded.append((name, options))
+        return cls()
+
+    def warmup(self):
+        self.warm = True
+
+    def generate_voice_clone(self, text, language, ref_audio, ref_text, **generation):
+        self.generated.append((text, language, ref_audio, ref_text, generation))
+        return [np.ones(OUTPUT_RATE // 4, dtype=np.float32) * 0.5], OUTPUT_RATE
+
+
+def test_qwen_runs_with_cuda_graphs_when_faster_qwen3_tts_is_there(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from fnvai.tts import QwenEngine
+
+    monkeypatch.setitem(sys.modules, "faster_qwen3_tts", types.SimpleNamespace(FasterQwen3TTS=FakeFaster))
+    reference = tmp_path / "fnv_femaleadult01default.wav"
+    sf.write(reference, np.zeros(24000, dtype=np.float32), 24000)
+    reference.with_suffix(".txt").write_text("Чем могу помочь?", encoding="utf-8")
+
+    engine = QwenEngine(device="cuda")
+    engine.load()
+    assert engine.faster and engine._model.warm  # graphs captured at load, not on the first line
+    assert FakeFaster.loaded[-1][1]["attn_implementation"] == "sdpa"
+    audio = engine.synthesize("Привет.", Voice("FemaleAdult01Default", True, reference), "ru")
+    assert audio.size == OUTPUT_RATE // 4
+    assert engine._model.generated == [("Привет.", "Russian", str(reference.resolve()), "Чем могу помочь?",
+                                        {"max_new_tokens": 2048, "temperature": 0.7})]
+    assert engine.whole_reply and engine.streams  # one generation per reply: one voice throughout
+
+    plain = QwenEngine(device="cuda", backend="plain")
+    assert plain._faster() is None
+    assert QwenEngine(device="cpu")._faster() is None  # CUDA graphs need a GPU
+    with pytest.raises(ValueError):
+        QwenEngine(backend="fastest")
+
+
+def test_qwen_in_process_takes_its_own_device_over_the_shared_one():
+    from fnvai.tts import QwenEngine
+
+    engine = create_engine(TtsConfig(engine="qwen", device="cuda", qwen={"device": "cpu", "model": "D:/qwen"}))
+    assert isinstance(engine, QwenEngine) and engine.reference == "single" and engine.clones
+    assert (engine._device, engine._dtype, engine._model_name) == ("cpu", "float32", "D:/qwen")

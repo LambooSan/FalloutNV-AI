@@ -7,27 +7,52 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import PROTOCOL_VERSION
-from .actions import Actions
-from .config import Config
-from .conversation import build_scene, mentioned_in
-from .dialogue import Dialogue
+from . import PROTOCOL_VERSION, mood
+from .config import load_config
+from .actions import YOURSELF, Choice, carried_items
+from .conversation import addressed_in, build_scene, hears
+from .dialogue import PLAYER_REF, Surroundings
 from .esm import FormIndex
+from .initiative import ACTING, Initiative
 from .language import detect_language
-from .lore import parse_quest_states
-from .model_loader import ModelLoader
-from .speech import Speech
-from .vision import Sight
-from .voice import VoiceInput
-from .web import Status
+from .llm import describe_failure, log_failure
+from .lore import CustomAction, parse_quest_states
+from .npcs import Catalog
+from .condition import travels_with_player
+from .memory import QuestNews
+from .quests import QuestBook, changes
+from .rumors import game_hours
+from .stress import strip_marks
+from .runtime import Runtime
 
 log = logging.getLogger(__name__)
 
 CACHE_DIR = Path(__file__).resolve().parents[1] / "cache"
+
+def in_party(actor: dict, following: set[int]) -> bool:
+    """The player's teammates (Boone, ED-E) and whoever follows them: the player's company, not an audience
+    that carries gossip back to town."""
+    return bool(actor.get("teammate")) or actor.get("ref_id") in following
+
+
+def outside_party(npc: dict, audience: list[dict], following: set[int]) -> list[dict]:
+    """Who else heard `npc`'s exchange with the player and could tell others: not the player's party. None
+    of them, and the talk was in private."""
+    return [a for a in audience if a.get("ref_id") and a.get("ref_id") != npc.get("ref_id")
+            and not in_party(a, following)]
+
+
+# How a spoken line was said, when it stood out from the player's usual level (voice.Loudness). NPCs
+# hear words, not volume, otherwise: the dialogue prompt tells them the player speaks normally.
+# How a spoken line was said, written before it. The ordinary voice is said outright too: a rule in the
+# system prompt alone didn't stop the model from hearing shouting in harsh words.
+TONES = {"loud": "(raising their voice) ", "quiet": "(under their breath) ", "": "(said in an ordinary voice) "}
 
 NOTICES = {
     "not_heard": {"ru": "Не расслышал, повторите", "en": "Didn't catch that"},
@@ -36,6 +61,9 @@ NOTICES = {
     "mute": {"ru": "{name} не умеет говорить", "en": "{name} can't talk"},
     "nobody": {"ru": "Рядом некому ответить", "en": "Nobody around to answer"},
     "player_lacks_caps": {"ru": "Не хватает крышек", "en": "Not enough caps"},
+    "player_lacks_item": {"ru": "У вас этого нет", "en": "You don't have that"},
+    "player_wears_item": {"ru": "Это надето на вас: снимите, если хотите отдать",
+                          "en": "You're wearing that: take it off to hand it over"},
 }
 
 # What NPCs are told after the game carried out (or refused) their action.
@@ -43,40 +71,111 @@ _DEAL_DONE = {
     "sell": "Deal done: {player} paid {amount} caps and received {item} x{count}.",
     "give_item": "{player} received {item} x{count} from you.",
     "give_caps": "You handed {player} {amount} caps.",
+    "take_item": "{player} handed you {item} x{count}; you have it now.",
+    "return_item": "You gave {player} back their {item} x{count}.",
+    "eat_item": "You ate the {item}.",
+    "drink_item": "You drank the {item}.",
+    "treat": "You used your {item} on {target}.",
+    "sleep": "You lay down to sleep.",
     "take_caps": "{player} paid you {amount} caps.",
-    "make_peace": "The fight is over: you and everyone around stopped attacking {player}.",
+    "make_peace": "The fight is over: you and everyone around stopped attacking {player}, and your people "
+                  "no longer hold it against them.",
+    "vouch": "You spoke well of {player}: your people think better of them now.",
+    "forgive": "You put in a word: your people hold less against {player} now.",
+    "denounce": "You told your people what {player} did: they think worse of them now.",
 }
+_CUSTOM_DONE = "{player} paid {amount} caps, and {count} x {drink} were poured and drunk."
+_ROUND_MAX = 12  # drinkers in one round, the player included
+
 _DEAL_FAILED = {
     "player_lacks_caps": "The deal fell through: {player} doesn't have {amount} caps.",
     "npc_has_no_caps": "You found you have no caps to give.",
+    "player_lacks_item": "{player} didn't have {item} after all.",
+    "player_wears_item": "{player} is wearing their {item}, so it stayed with them: nothing changed hands.",
+    "npc_lacks_item": "You had no {item} to eat or drink.",
+    "npc_lacks_return": "You no longer had {item} to give back.",
     "skipped": "That didn't happen, because the step before it fell through.",
+    "no_reputation": "Your word carries no weight with any group here.",
 }
+
+
+SLEEP_HOURS = 7.0    # a companion in bed gets up by themselves after this many game hours
+RESTED_HOURS = 4.0   # sleeping this long heals them up
+REST_STOP_HOURS = 2.0  # so does waiting this long at a rest stop
+_PROMISE_HOURS = 1.0  # "keep it quiet" covers what this NPC alone heard this long before (this conversation)
+
+
+# The player hands something over without naming it: "Забирай", "держи", "ваша порция подана".
+_HANDING = re.compile(r"забира|держи|бери\b|берите|возьми|угоща|подан|аппетит|кушай|ешь\b|пей\b|выпей|\bна\b|"
+                      r"\bhere\b|\btake it|\benjoy", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _Step:
+    """One step the plugin was asked to take; it reports every one back, in order."""
+    choice: object                  # the actions.Choice it is part of
+    player: str
+    done: str | None = None         # a lore action's "what everyone remembers"; None for built-in ones
+    last: bool = True               # the last step of its action
+    witnesses: tuple[int, ...] = ()  # who remembers a lore action that went through
+
+
+def _custom_steps(choice, action: CustomAction, npc: dict, audience: list[dict],
+                  player: str) -> list[tuple[dict, _Step]]:
+    """A lore action as plugin steps: the player pays for every drink, then each drinker drinks."""
+    drinkers = [PLAYER_REF]
+    if action.everyone:
+        drinkers += [a["ref_id"] for a in audience if a.get("ref_id")][:_ROUND_MAX - 1]
+    drink = choice.item
+    choice = replace(choice, count=len(drinkers), amount=drink.price * len(drinkers))
+    witnesses = tuple(a["ref_id"] for a in audience if a.get("ref_id")) or (npc["ref_id"],)
+    done = action.done or _CUSTOM_DONE
+    steps = []
+    if choice.amount:
+        steps.append(({"action": "take_caps", "amount": choice.amount}, _Step(choice, player, done, False)))
+    for i, target in enumerate(drinkers):
+        steps.append(({"action": "consume", "target": target, "item": drink.key, "give": True, "idle": "drink"},
+                      _Step(choice, player, done, i == len(drinkers) - 1, witnesses)))
+    return steps
 
 
 class GameSession:
     """State for one connected game."""
 
-    def __init__(self, config: Config, dialogue: Dialogue, voice: VoiceInput | None,
-                 writer: asyncio.StreamWriter, speech: Speech | None = None, sight: Sight | None = None,
-                 actions: Actions | None = None, loaders: list[ModelLoader] | None = None,
-                 status: Status | None = None):
-        self._loaders = loaders or []
-        self._status = status
-        self._config = config
-        self._dialogue = dialogue
-        self._voice = voice
-        self._speech = speech
-        self._sight = sight
-        self._actions = actions
+    def __init__(self, runtime: Runtime, writer: asyncio.StreamWriter):
+        self._runtime = runtime  # the parts below are read from it: saving config.yaml may swap them
+        self._probe: dict | None = None  # the game's language probe, from its hello
+        self._generic: frozenset[str] = frozenset()  # names many NPCs share: "Житель Гудспрингс"
+        self._quests_before = None  # the last quest report, to see what moved on with companions around
         self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
-        # ref -> [(Choice, player name)] in the order sent; the plugin reports each one back in order
-        self._pending_actions: dict[int, list[tuple]] = {}
+        # ref -> steps in the order sent; the plugin reports each one back in order
+        self._pending_actions: dict[int, list[_Step]] = {}
         self._partner: tuple[int, float] | None = None  # (ref, time) of the last NPC the player talked to
         self._player_name = "Courier"
         self._writer = writer
         self._write_lock = asyncio.Lock()
         self._push_to_talk: dict | None = None  # the ptt_start message while the key is held
-        self.language = detect_language(None, config.language)
+        self._seen_alive: dict[int, str] = {}  # ref -> name of NPCs seen alive this session
+        self._known_dead: set[int] = set()
+        self._initiative = Initiative(runtime.config.initiative)
+        self._talking = 0  # replies and openings under way
+        self._last_line = float("-inf")  # when someone last spoke or the player pressed push-to-talk
+        self._looked_around = False  # the plugin sent a look_around (older plugins never do)
+        self.language = detect_language(None, runtime.config.language)
+
+    _config = property(lambda self: self._runtime.config)
+    _dialogue = property(lambda self: self._runtime.dialogue)
+    _voice = property(lambda self: self._runtime.voice)
+    _speech = property(lambda self: self._runtime.speech)
+    _sight = property(lambda self: self._runtime.sight)
+    _actions = property(lambda self: self._runtime.actions)
+    _loaders = property(lambda self: self._runtime.loaders)
+    _status = property(lambda self: self._runtime.status)
+
+    def reconfigure(self) -> None:
+        """config.yaml was saved: the language setting and when NPCs speak up may have changed."""
+        self.language = detect_language(self._probe, self._config.language)
+        self._initiative.config = self._config.initiative
 
     async def send(self, message: dict) -> None:
         data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
@@ -84,15 +183,46 @@ class GameSession:
             self._writer.write(data)
             await self._writer.drain()
 
+    def _mark_generic(self, message: dict) -> None:
+        """Flags actors with a generic name, so that naming their town or faction doesn't call them."""
+        if not self._generic:
+            return
+        for actor in [message.get("npc")] + list(message.get("nearby") or []):
+            if isinstance(actor, dict) and actor.get("name") in self._generic:
+                actor["generic"] = True
+
     async def handle(self, message: dict) -> None:
         kind = message.get("type")
+        self._mark_generic(message)
+        self._mark_awake(message)
+        if kind != "game_loaded" and "quests" in message:
+            self._watch_quests(message)
+        if self._status is not None:
+            self._status.saw(message)  # who is around, for the panel's Characters page
         if kind == "hello":
             await self._on_hello(message)
         elif kind == "game_loaded":
-            self._dialogue.forget_all()
+            player = message.get("player") or {}
+            self._dialogue.load_game(player)
+            self._seen_alive.clear()
+            self._quests_before = None  # this save's quests are its own starting point
+            self._known_dead.clear()
             if self._actions is not None:
                 self._actions.forget_all()
-            log.info("save loaded, player: %s", (message.get("player") or {}).get("name"))
+                # Who follows or waits in this save: the plugin keeps it in the save, and leads them.
+                hours_now = game_hours(player)
+                for escorted in message.get("escorted") or []:
+                    ref = escorted.get("ref_id")
+                    if ref:
+                        (self._actions.staying if escorted.get("stay") else self._actions.following).add(ref)
+                        if escorted.get("sleep") and hours_now is not None:
+                            # Asleep in this save: they get up a night's sleep from now, and follow again.
+                            self._actions.fell_asleep(ref, hours_now, (True, False))
+            self._initiative.forget_all()
+            hours = game_hours(player)
+            if self._dialogue.rumors is not None and player.get("name") and hours is not None:
+                self._dialogue.rumors.rewind(player["name"], hours)
+            log.info("save loaded, player: %s", player.get("name"))
         elif kind == "player_say":
             await self._on_player_say(message)
         elif kind == "ptt_start":
@@ -103,6 +233,10 @@ class GameSession:
             await self._on_action_result(message)
         elif kind == "barter_done":
             self._on_barter_done(message)
+        elif kind == "exchange_done":
+            self._on_exchange_done(message)
+        elif kind == "look_around":
+            await self._on_look_around(message)
         else:
             log.warning("unknown message type: %r", kind)
 
@@ -114,6 +248,7 @@ class GameSession:
         if message.get("protocol") != PROTOCOL_VERSION:
             log.warning("plugin speaks protocol %s, companion %s", message.get("protocol"), PROTOCOL_VERSION)
         probe = message.get("language_probe") or {}
+        self._probe = probe
         self.language = detect_language(probe, self._config.language)
         log.info("game connected: plugin v%s, language %s (probe %s)",
                  message.get("plugin_version"), self.language, probe)
@@ -122,8 +257,8 @@ class GameSession:
 
         lore = self._dialogue.lore
         data_dir = message.get("data_dir")
-        if self._speech is not None and data_dir:
-            self._speech.attach_game(Path(data_dir), CACHE_DIR, self.send, bool(message.get("audio")))
+        if data_dir:
+            self._runtime.attach_game(Path(data_dir), self.send, bool(message.get("audio")))
         if lore is not None and data_dir:
             encoding = f"cp{probe.get('code_page', 1252)}"
             try:
@@ -132,6 +267,17 @@ class GameSession:
             except Exception:
                 log.exception("could not index the game's master files; lore names stay in English")
                 return
+            try:
+                lore.quest_book = await asyncio.to_thread(QuestBook.build, Path(data_dir), encoding, CACHE_DIR)
+                log.info("quest book: %d quests", len(lore.quest_book))
+            except Exception:
+                log.exception("could not read quests from the game's master files; NPCs won't know of them")
+            try:
+                catalog = await asyncio.to_thread(Catalog.build, Path(data_dir), encoding, CACHE_DIR, lore.index)
+                self._generic = catalog.generic_names()
+                log.info("generic NPC names: %d (called only by the whole name)", len(self._generic))
+            except Exception:
+                log.exception("could not read NPCs from the game's master files; a place in a line may call its residents")
             # Ask the plugin to report progress of the quests that lore depends on.
             await self.send({"type": "watch_quests", "quests": lore.watched_quests()})
 
@@ -139,6 +285,7 @@ class GameSession:
         await self._respond(message, (message.get("text") or "").strip())
 
     async def _on_ptt_start(self, message: dict) -> None:
+        self._last_line = time.monotonic()
         if self._speech is not None:
             self._speech.interrupt()  # NPCs stop talking when the player starts
         if self._voice is None or not self._voice.ready:
@@ -172,7 +319,7 @@ class GameSession:
             await self.notice("not_heard")
             return
         await self.send({"type": "player_said", "request_id": message.get("request_id"), "text": text})
-        await self._respond(message, text, looking)
+        await self._respond(message, TONES.get(self._voice.tone, TONES[""]) + text, looking)
 
     async def _what_is_seen(self, looking: asyncio.Task | None) -> str | None:
         if looking is None:
@@ -186,13 +333,60 @@ class GameSession:
     def _can_talk(self, actor: dict) -> bool:
         return not self._dialogue.context_for(actor).mute
 
+    def _notice_deaths(self, message: dict) -> list[str]:
+        """Someone seen alive earlier this session now lies dead nearby: everyone around learns of it
+        (it stays in their memory after the body is gone), and word spreads. Returns their names."""
+        living = [a for a in [message.get("npc") or {}] + (message.get("nearby") or []) if a.get("ref_id")]
+        for actor in living:
+            if actor.get("kind") == "npc" and actor.get("name"):
+                self._seen_alive[actor["ref_id"]] = actor["name"]
+            if actor["ref_id"] in self._known_dead:  # got back up (resurrected, or only knocked out)
+                self._known_dead.discard(actor["ref_id"])
+                name = actor.get("name") or "?"
+                log.info("%s is alive again", name)
+                if self._dialogue.rumors is not None:
+                    self._dialogue.rumors.revived((message.get("player") or {}).get("name") or self._player_name,
+                                                  name)
+                self._dialogue.note_all([a["ref_id"] for a in living if a["ref_id"] != actor["ref_id"]],
+                                        f"{name} is alive after all: they got back up and stand here.")
+        fresh = [b for b in message.get("bodies") or []
+                 if b.get("ref_id") in self._seen_alive and b["ref_id"] not in self._known_dead]
+        player = message.get("player") or {}
+        hours = game_hours(player)
+        if self._dialogue.rumors is not None and hours is not None:
+            for body in fresh:  # the dead tell no tales: not about this fight, nor anything they saw before
+                self._dialogue.rumors.witness_died(body["ref_id"], hours)
+        following = self._actions.following if self._actions is not None else set()
+        witnesses = [a for a in living if not in_party(a, following)]
+        for body in fresh:
+            self._known_dead.add(body["ref_id"])
+            name = self._seen_alive[body["ref_id"]]
+            log.info("%s is dead", name)
+            self._dialogue.note_all([a["ref_id"] for a in living], f"{name} was killed here.")
+            if self._dialogue.rumors is not None and hours is not None and living:
+                regions = self._dialogue.context_for(living[0]).regions
+                place = ((living[0].get("location") or {}).get("cell") or "").strip()
+                self._dialogue.rumors.add_death(player.get("name") or self._player_name, name, hours, witnesses,
+                                                regions, place, at=living[0])
+        return [self._seen_alive[b["ref_id"]] for b in fresh]
+
     async def _respond(self, message: dict, text: str, looking: asyncio.Task | None = None) -> None:
         """Answers `text`; `message` carries npc (crosshair target, may be null), nearby, player, quests.
         `looking` is a vision task started at push-to-talk; typed lines start one here."""
         if not text:
             return
+        self._talking += 1
+        try:
+            await self._answer(message, text, looking)
+        finally:
+            self._talking -= 1
+            self._last_line = time.monotonic()
+
+    async def _answer(self, message: dict, text: str, looking: asyncio.Task | None) -> None:
         if looking is None and self._sight is not None:
             looking = asyncio.create_task(self._sight.look(message))
+        self._notice_deaths(message)
+        around = Surroundings.of(message)
         conversation = self._config.conversation
         partner = None
         if self._partner and time.monotonic() - self._partner[1] <= conversation.keep_partner_seconds:
@@ -211,6 +405,16 @@ class GameSession:
                 await self.notice("nobody")
             return
         npc, player = scene.target, message.get("player")
+        if self._actions is not None and npc.get("follows_player") and npc["ref_id"] not in self._actions.following:
+            log.info("%s follows the player in the game: counted as following", npc.get("name"))
+            self._actions.following.add(npc["ref_id"])
+            self._actions.staying.discard(npc["ref_id"])
+        elif (self._actions is not None and "follows_player" in npc and not npc["follows_player"]
+              and not npc.get("in_combat") and npc["ref_id"] in self._actions.following):
+            # Another mod's package took them away (the plugin gives ours back only to those it was told
+            # to lead): not following any more, so asking them along again works.
+            log.info("%s no longer follows the player in the game: counted as not following", npc.get("name"))
+            self._actions.following.discard(npc["ref_id"])
         if self._actions is not None and self._actions.state(npc["ref_id"]):
             npc = {**npc, "with_player": self._actions.state(npc["ref_id"])}
         self._partner = (npc["ref_id"], time.monotonic())
@@ -218,74 +422,207 @@ class GameSession:
         quests = parse_quest_states(message.get("quests"))
         log.info("player -> %s: %s (heard by %s)", npc.get("name"), text,
                  ", ".join(a.get("name") or "?" for a in scene.audience[1:]) or "nobody else")
+        if npc.get("sleeping"):  # spoken to in bed: they wake up and get to their feet while answering
+            log.info("%s wakes up", npc.get("name"))
+            await self.send({"type": "npc_wake", "ref_id": npc["ref_id"]})
         sight = await self._what_is_seen(looking)
         for loader in self._loaders:  # the server may have unloaded the model after idling
             await loader.ensure()
         try:
-            answer = await self._dialogue.reply(npc, player, text, self.language, quests, scene.audience, sight)
+            answer = await self._dialogue.reply(npc, player, text, self.language, quests, scene.audience, sight,
+                                                around)
         except Exception as error:  # the game must always get an answer
-            log.exception("dialogue failed")
-            await self.send({"type": "error", "request_id": message.get("request_id"), "text": str(error)})
+            log_failure(log, "dialogue failed", error)
+            await self.send({"type": "error", "request_id": message.get("request_id"),
+                             "text": describe_failure(error) or str(error)})
             return
         # A fight is on if anyone around is in combat. "fighting_player" (their combat target is the player)
         # is more precise but the game doesn't always report it, so plain combat counts too.
-        around = list({a["ref_id"]: a for a in [npc] + (message.get("nearby") or []) if a.get("ref_id")}.values())
-        fighters = [a for a in around if a.get("fighting_player") or a.get("in_combat")]
+        everyone = list({a["ref_id"]: a for a in [npc] + (message.get("nearby") or []) if a.get("ref_id")}.values())
+        fighters = [a for a in everyone if a.get("fighting_player") or a.get("in_combat")]
         fight = bool(fighters)
         if fight:
             log.info("fight on: %s", ", ".join(
-                f"{a.get('name')}{' (targets player)' if a.get('fighting_player') else ''}" for a in fighters))
-        acting = asyncio.create_task(self._act(npc, player, fight))  # decided while the reply is voiced
+                f"{a.get('name')}{' (targets player)' if a.get('fighting_player') else ''}"
+                f" [procedure {a.get('ai_procedure')}, health {a.get('health')}]" for a in fighters))
+        if mood.fear(npc):
+            log.info("%s is %s", npc.get("name"), mood.fear(npc))
+        attackers = [a.get("name") for a in fighters if a.get("fighting_player") and a["ref_id"] != npc["ref_id"]]
+        acting = asyncio.create_task(self._act(npc, player, fight, scene.audience,  # decided while voiced
+                                               message.get("inventory"), attackers,
+                                               self._within_reach(npc, message)))
         await self._deliver(message, npc, answer)
         await acting
 
-        # Someone standing nearby who was just named may want to chime in.
+        # Someone standing nearby who was just named may want to chime in, and whoever they speak to
+        # (by name, or "мама" to their mother) may answer back, for a few turns.
         if not self._config.conversation.interjections:
             return
-        candidates = scene.mentioned + [a for a in mentioned_in(answer, scene) if a not in scene.mentioned]
-        for bystander in candidates[:1]:
-            try:
-                line = await self._dialogue.interject(bystander, player, self.language, quests, scene.audience, sight)
-            except Exception:
-                log.exception("interjection failed")
+        audience = [a for a in scene.audience if not a.get("sleeping") or a is npc]
+        speaker, line, by = npc, answer, None
+        candidates = scene.mentioned + [a for a in self._addressed(answer, audience, npc) if a not in scene.mentioned]
+        for _ in range(self._config.conversation.npc_exchanges):
+            bystander = next((a for a in candidates if a["ref_id"] != speaker["ref_id"]), None)
+            if bystander is None:
                 return
-            if line:
-                await self._deliver(message, bystander, line)
-            else:
+            by = speaker if speaker is not npc or bystander not in scene.mentioned else None
+            try:
+                said = await self._dialogue.interject(bystander, player, self.language, quests, audience,
+                                                      sight, around, by=by)
+            except Exception as error:
+                log_failure(log, "interjection failed", error)
+                return
+            if not said:
                 log.info("%s stays quiet", bystander.get("name"))
+                return
+            await self._deliver(message, bystander, said)
+            speaker, line = bystander, said
+            candidates = self._addressed(line, audience, speaker)
 
-    async def _act(self, npc: dict, player: dict | None, fight: bool = False) -> None:
+    def _within_reach(self, npc: dict, message: dict) -> list[dict]:
+        """Whom a companion could patch up besides the player and themselves: whoever stands close by and
+        isn't fighting, animals too ("подлечи Шайен"), the closest first."""
+        everyone = [a for a in message.get("nearby") or [] if a.get("ref_id")]
+        names = [a.get("name") for a in everyone]
+        return [a for a in everyone if a["ref_id"] != npc["ref_id"] and a.get("name")
+                and names.count(a.get("name")) == 1 and not a.get("in_combat")
+                and a.get("distance", 1e9) <= self._config.conversation.talk_radius][:6]
+
+    def _addressed(self, line: str, audience: list[dict], speaker: dict) -> list[dict]:
+        """Who among `audience` `speaker`'s line speaks to or about: by name, or as family."""
+        return addressed_in(strip_marks(line), audience, speaker, self._dialogue.kin(speaker, audience))
+
+    async def _act(self, npc: dict, player: dict | None, fight: bool = False,
+                   audience: list[dict] | None = None, inventory: list | None = None,
+                   attackers: list[str] | None = None, around_me: list[dict] | None = None,
+                   only: set[str] | None = None) -> None:
+        """`audience`: who heard the exchange (npc first); they are the witnesses of any rumour.
+        `inventory`: what the player carries (from the plugin), for things handed over.
+        `attackers`: names of others around who are fighting the player. `around_me`: others close by
+        a companion could patch up."""
         if self._actions is None:
             return
         player_name = (player or {}).get("name") or "Courier"
+        party = self._actions.following if self._actions is not None else set()
+        outsiders = outside_party(npc, audience or [npc], party)
+        alone = not outsiders  # only this NPC heard it
         try:
             context = self._dialogue.context_for(npc)
-            choices = await self._actions.decide(npc, context.merchant, context.goods, player_name,
-                                                 self._dialogue.recent_lines(npc), fight)
-        except Exception:
-            log.exception("choosing an action failed")
+            decision = await self._actions.decide(npc, context.merchant, context.goods, player_name,
+                                                  self._dialogue.recent_lines(npc), fight, context.actions,
+                                                  self._carried(inventory, npc, player_name),
+                                                  attackers, alone, (player or {}).get("female"),
+                                                  [a["name"] for a in around_me or []], only)
+        except Exception as error:
+            log_failure(log, "choosing an action failed", error)
             return
+        patients = {YOURSELF: npc["ref_id"], **{a["name"]: a["ref_id"] for a in around_me or []}}
+        hours = game_hours(player)
+        if decision.secret in ("kept", "kept_all") and self._dialogue.rumors is not None and hours is not None:
+            # "Don't tell anyone" - "I won't": the promise covers what was said a line or two before it too.
+            self._dialogue.rumors.hush(player_name, npc["ref_id"], hours,
+                                       None if decision.secret == "kept_all" else _PROMISE_HOURS)
+        if decision.rumor and self._dialogue.rumors is not None and hours is not None:
+            if in_party(npc, party) and alone:
+                log.info("no rumour: only %s heard it, and they travel with %s", npc.get("name"), player_name)
+            else:
+                self._dialogue.rumors.add(player_name, decision.rumor, hours, [npc] + outsiders, context.regions,
+                                          secret=decision.secret)
+        choices = decision.choices
         if not choices:
             return
         log.info("%s does: %s", npc.get("name"), ", then ".join(c.describe() for c in choices))
-        self._pending_actions.setdefault(npc["ref_id"], []).extend((c, player_name) for c in choices)
-        await self.send({"type": "npc_actions", "ref_id": npc["ref_id"], "actions": [
-            {"action": c.action, "item": c.item.key if c.item else None, "count": c.count, "amount": c.amount}
-            for c in choices]})
+        own = {a.id: a for a in context.actions}
+        steps: list[tuple[dict, _Step]] = []
+        ref = npc["ref_id"]
+        if hours is not None and self._actions is not None:
+            for c in choices:
+                rested = False
+                if c.action == "sleep":
+                    self._actions.fell_asleep(ref, hours)
+                    self._actions.resting.pop(ref, None)
+                elif c.action in ("follow", "stay", "stop", "attack") and ref in self._actions.asleep:
+                    rested = self._actions.woke_up(ref, hours) >= RESTED_HOURS  # woken and told what to do
+                elif c.action in ("follow", "stop", "attack") and ref in self._actions.resting:
+                    rested = hours - self._actions.resting.pop(ref) >= REST_STOP_HOURS  # end of a rest stop
+                if c.action == "stay":
+                    self._actions.resting[ref] = hours
+                if rested:
+                    steps.append(({"action": "rest_up"}, _Step(Choice("rest_up"), player_name)))
+        for c in choices:
+            if c.action in own:
+                steps += _custom_steps(c, own[c.action], npc, audience or [npc], player_name)
+            elif c.action in ("eat_item", "drink_item"):
+                steps.append(({"action": "consume", "target": npc["ref_id"], "item": c.item.key,
+                               "idle": "eat" if c.action == "eat_item" else "drink"}, _Step(c, player_name)))
+            elif c.action == "treat":
+                # From the companion's own pack, used up with its usual effect on whoever it was meant for.
+                target = patients.get(c.target, PLAYER_REF) if c.target else PLAYER_REF
+                steps.append(({"action": "consume", "target": target, "item": c.item.key, "from_npc": True},
+                              _Step(c, player_name)))
+            else:
+                steps.append(({"action": c.action, "item": c.item.key if c.item else None, "count": c.count,
+                               "amount": c.amount}, _Step(c, player_name)))
+        self._pending_actions.setdefault(npc["ref_id"], []).extend(step for _, step in steps)
+        await self.send({"type": "npc_actions", "ref_id": npc["ref_id"], "actions": [m for m, _ in steps]})
+
+    def _carried(self, inventory: list | None, npc: dict, player_name: str) -> list:
+        """What of the player's the NPC may take: named in the player's last lines. "Забирай" names nothing:
+        then whatever was talked of a little earlier, the NPC's own "давай тогда вермишель" too."""
+        found = carried_items(inventory, self._offered(npc, player_name))
+        if found:
+            return found
+        lines = self._dialogue.recent_lines(npc, 8)
+        mine = [line[len(player_name) + 2:] for line in lines if line.startswith(player_name + ": ")]
+        if not mine or not _HANDING.search(mine[-1]):
+            return []
+        # The latest line that names something: of a list offered earlier, the one the NPC picked.
+        name = npc.get("name") or ""
+        for line in reversed(lines[-6:]):
+            for speaker in (player_name, name):
+                if speaker and line.startswith(speaker + ": "):
+                    found = carried_items(inventory, line[len(speaker) + 2:])
+                    if found:
+                        return found
+        return []
+
+    def _offered(self, npc: dict, player_name: str) -> str:
+        """The player's last two lines to this NPC: where they name what they hand over ("Держи ИРП").
+        Not the NPC's words ("ты мастер угощать" is no "Замочный мастер"), nor notes of what was handed
+        over already."""
+        said = [line[len(player_name) + 2:] for line in self._dialogue.recent_lines(npc, 8)
+                if line.startswith(player_name + ": ")]
+        return " ".join(said[-2:])
 
     async def _on_action_result(self, message: dict) -> None:
         ref = message.get("ref_id")
         pending = self._pending_actions.get(ref)
         if not pending:
             return
-        choice, player_name = pending.pop(0)
-        values = {"player": player_name, "amount": choice.amount, "count": choice.count,
-                  "item": choice.item.name if choice.item else ""}
+        step = pending.pop(0)
+        choice = step.choice
+        values = {"player": step.player, "amount": choice.amount, "count": choice.count,
+                  "item": choice.item.name if choice.item else "", "drink": choice.item.name if choice.item else "",
+                  "target": "yourself" if choice.target == YOURSELF else choice.target or step.player}
         if message.get("ok"):
+            if step.done is not None:  # a lore action: everyone around remembers it once it is all done
+                if step.last:
+                    log.info("%s: %s went through", ref, choice.describe())
+                    self._dialogue.note_all(step.witnesses, step.done.format(**values))
+                return
             template = _DEAL_DONE.get(choice.action)
+            if self._actions is not None and choice.item is not None:
+                if choice.action == "take_item":
+                    self._actions.handed(ref, choice.item.name, choice.item.key, choice.count, choice.item.kind)
+                elif choice.action == "return_item":
+                    self._actions.returned(ref, choice.item.name, choice.count)
         else:
             reason = message.get("reason") or "failed"
+            if step.done is not None and reason == "skipped":
+                return  # the step that failed already said why
             log.info("%s could not %s: %s", ref, choice.describe(), reason)
+            if self._actions is not None:
+                self._actions.failed(ref, choice.action)
             if reason in NOTICES:
                 await self.notice(reason)
             template = _DEAL_FAILED.get(reason)
@@ -308,25 +645,177 @@ class GameSession:
         log.info("barter with %s: %s", ref, note)
         self._dialogue.note(ref, note)
 
+    def _on_exchange_done(self, message: dict) -> None:
+        """The exchange screen our "share" action opened has closed: the NPC remembers what changed hands."""
+        ref = message.get("ref_id")
+        if not ref:
+            return
+        player = self._player_name
+
+        def listed(items) -> str:
+            return ", ".join(f"{i.get('name') or '?'}" + (f" x{i['count']}" if i.get("count", 1) > 1 else "")
+                             for i in items or [])
+
+        if not message.get("opened"):
+            note = f"You were going to let {player} hand you things, but it didn't come to that."
+        else:
+            if self._actions is not None:  # what they may ask back for
+                for item in message.get("given") or []:
+                    if item.get("name") and item.get("key"):
+                        self._actions.handed(ref, item["name"], item["key"], int(item.get("count") or 1),
+                                             item.get("kind") or "")
+                for item in message.get("taken") or []:
+                    if item.get("name"):
+                        self._actions.returned(ref, item["name"], int(item.get("count") or 1))
+            given, taken = listed(message.get("given")), listed(message.get("taken"))
+            parts = []
+            if given:
+                parts.append(f"{player} gave you {given}; any armour you put on, any weapon you hold.")
+            if taken:
+                parts.append(f"{player} took {taken} from you.")
+            note = " ".join(parts) or f"{player} looked through your pack, but nothing changed hands."
+        log.info("exchange with %s: %s", ref, note)
+        self._dialogue.note(ref, note)
+
+    async def _wake_sleepers(self, message: dict) -> None:
+        """Companions in bed get up by themselves: after a night's sleep (rested and healed), or when a fight
+        breaks out. Then they go back to what they did before (follow, wait). Only those the player is near:
+        someone left asleep elsewhere gets up once the player is back."""
+        if self._actions is None or not self._actions.asleep:
+            return
+        hours = game_hours(message.get("player") or {})
+        if hours is None:
+            return
+        around = {a["ref_id"]: a for a in message.get("nearby") or [] if a.get("ref_id")}
+        fight = any(a.get("in_combat") or a.get("fighting_player") for a in around.values())
+        for ref, (start, (following, staying)) in list(self._actions.asleep.items()):
+            npc = around.get(ref)
+            if npc is None or not (fight or hours - start >= SLEEP_HOURS):
+                continue
+            slept = self._actions.woke_up(ref, hours)
+            order = "follow" if following else "stay" if staying else "stop"
+            actions = [{"action": order}]
+            if slept >= RESTED_HOURS:
+                actions.append({"action": "rest_up"})
+            log.info("%s gets up (%s, slept %.1f h): %s", npc.get("name"), "a fight" if fight else "slept enough",
+                     slept, order)
+            self._dialogue.note(ref, "You woke up and got out of bed: " + (
+                "a fight broke out." if fight else f"you slept {round(slept)} hours and feel rested."))
+            await self.send({"type": "npc_actions", "ref_id": ref, "actions": actions})
+
+    def _watch_quests(self, message: dict) -> None:
+        """Companions with the player see their quests move on: started, objectives, journal, done.
+        Only that much they know of them; what happened before they joined, they weren't there for."""
+        now = parse_quest_states(message.get("quests"))
+        before, self._quests_before = self._quests_before, now
+        if before is None:
+            return
+        moved = changes(before, now)
+        if not moved:
+            return
+        hours = game_hours(message.get("player") or {})
+        staying = self._actions.staying if self._actions is not None else set()
+        along = {a["ref_id"]: a for a in [message.get("npc")] + list(message.get("nearby") or [])
+                 if isinstance(a, dict) and a.get("ref_id") and travels_with_player(a)
+                 and a["ref_id"] not in staying and not a.get("dead")}
+        if not along:
+            return
+        news = [QuestNews(key, what, number, hours) for key, what, number in moved]
+        memory = self._dialogue.memory
+        for ref, companion in along.items():
+            memory.note(ref, companion.get("name"), None)
+            memory.add_quest_news(ref, news)
+        log.info("quests moved on (%d) with %s along", len(news), ", ".join(a.get("name") or "?" for a in along.values()))
+
+    def _mark_awake(self, message: dict) -> None:
+        """How long companions have been up, for their tiredness (condition.own_issues)."""
+        if self._actions is None or not self._actions.woke:
+            return
+        hours = game_hours(message.get("player") or {})
+        if hours is None:
+            return
+        for actor in [message.get("npc")] + list(message.get("nearby") or []):
+            if isinstance(actor, dict) and actor.get("ref_id") in self._actions.woke:
+                actor["awake_hours"] = max(0.0, hours - self._actions.woke[actor["ref_id"]])
+
+    async def _on_look_around(self, message: dict) -> None:
+        """While nobody talks: someone near may speak to the player first (see initiative.py)."""
+        if not self._looked_around:
+            self._looked_around = True
+            log.info("the plugin looks around: NPCs may speak up (initiative %s)",
+                     "on" if self._config.initiative.enabled else "off in config")
+        deaths = self._notice_deaths(message)
+        await self._wake_sleepers(message)
+        now = time.monotonic()
+        if self._talking or self._push_to_talk is not None or not self._initiative.ready(now, self._last_line):
+            return
+        player = message.get("player") or {}
+        player_name = player.get("name") or self._player_name
+        hours = game_hours(player)
+        quests = parse_quest_states(message.get("quests"))
+        dialogue = self._dialogue
+
+        def rumors(npc: dict) -> list[str]:
+            if dialogue.rumors is None:
+                return []
+            return dialogue.rumors.known_by(npc, player_name, hours, dialogue.context_for(npc).regions)
+
+        opening = self._initiative.choose(
+            message, now, self._can_talk, lambda npc: dialogue.acquaintance(npc, player), rumors,
+            lambda npc: bool(dialogue.context_for(npc).bio), deaths)
+        if opening is None:
+            return
+        npc = opening.npc
+        talkers = [a for a in message.get("nearby") or [] if a.get("ref_id") and self._can_talk(a)]
+        audience = [npc] + [a for a in talkers if a["ref_id"] != npc["ref_id"] and hears(a, self._config.conversation)]
+        log.info("%s may speak up: %s", npc.get("name"), opening.reason)
+        self._talking += 1
+        try:
+            for loader in self._loaders:
+                await loader.ensure()
+            line = await dialogue.greet(npc, player, opening.reason, self.language, quests, audience,
+                                        Surroundings.of(message))
+            if line is None:
+                log.info("%s stays quiet", npc.get("name"))
+                return
+            self._partner = (npc["ref_id"], time.monotonic())  # push-to-talk now answers them
+            self._player_name = player_name
+            acting = None
+            if opening.kind in ACTING:
+                # A companion who brought up a wound or the hour may also do what they said: use a stimpak on
+                # you or on themselves, sit down, turn in. Decided while the line is voiced.
+                acting = asyncio.create_task(self._act(npc, player, False, audience, message.get("inventory"),
+                                                       [], self._within_reach(npc, message),
+                                                       only=ACTING[opening.kind]))
+            await self._deliver(message, npc, line)
+            if acting is not None:
+                await acting
+        except Exception as error:
+            log_failure(log, "speaking up failed", error)
+        finally:
+            self._talking -= 1
+            self._last_line = time.monotonic()
+
     async def _deliver(self, message: dict, npc: dict, text: str) -> None:
-        """Subtitles now, voice as it gets synthesized."""
-        log.info("%s: %s", npc.get("name"), text)
+        """Subtitles now, voice as it gets synthesized. `text` may carry the model's stress marks
+        ("вод+ы"): the voice gets them, the subtitles and the log don't."""
+        shown = strip_marks(text)
+        log.info("%s: %s", npc.get("name"), shown)
         await self.send({
             "type": "npc_say",
             "request_id": message.get("request_id"),
             "ref_id": npc["ref_id"],
             "speaker": npc.get("name") or "?",
-            "text": text,
+            "text": shown,
         })
         if self._speech is not None:
             index = self._dialogue.lore.index if self._dialogue.lore else FormIndex()
             await self._speech.say(npc, text, self.language, index)
 
 
-async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = None,
-                speech: Speech | None = None, sight: Sight | None = None, actions: Actions | None = None,
-                loaders: list[ModelLoader] | None = None, status: Status | None = None) -> None:
-    sessions: set[GameSession] = set()
+async def serve(runtime: Runtime, config_path: Path | None = None) -> None:
+    """`config_path`: config.yaml, read again when the settings panel saves it."""
+    config, dialogue, status, sessions = runtime.config, runtime.dialogue, runtime.status, runtime.sessions
 
     async def reload_lore() -> str:
         lore = dialogue.lore
@@ -340,11 +829,21 @@ async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = N
     if status is not None:
         loop = asyncio.get_running_loop()
         status.reload_lore = lambda: asyncio.run_coroutine_threadsafe(reload_lore(), loop).result(timeout=30)
+        if config_path is not None:
+            status.apply_config = lambda: asyncio.run_coroutine_threadsafe(
+                runtime.apply(load_config(config_path)), loop).result(timeout=60)
+        status.apply_keys = lambda: asyncio.run_coroutine_threadsafe(runtime.keys_saved(), loop).result(timeout=30)
+        status.lore, status.memory, status.dialogue = dialogue.lore, dialogue.memory, dialogue
+
+        async def call(work):
+            return work()
+
+        status.on_loop = lambda work: asyncio.run_coroutine_threadsafe(call(work), loop).result(timeout=30)
 
     async def on_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         log.info("connection from %s", peer)
-        session = GameSession(config, dialogue, voice, writer, speech, sight, actions, loaders, status)
+        session = GameSession(runtime, writer)
         sessions.add(session)
         tasks: set[asyncio.Task] = set()
         try:
@@ -371,12 +870,6 @@ async def serve(config: Config, dialogue: Dialogue, voice: VoiceInput | None = N
 
     server = await asyncio.start_server(on_connect, config.server.host, config.server.port)
     log.info("listening on %s:%s", config.server.host, config.server.port)
-    # Models load in the background: text replies work while they warm up.
-    for loader in loaders or []:
-        asyncio.create_task(loader.ensure(force=True))
-    if voice is not None:
-        asyncio.create_task(voice.load())
-    if speech is not None:
-        asyncio.create_task(speech.load())
+    runtime.start()
     async with server:
         await server.serve_forever()

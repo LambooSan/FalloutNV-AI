@@ -1,3 +1,5 @@
+import pytest
+
 from fnvai.config import MODEL_ROLES, load_config
 
 
@@ -46,3 +48,46 @@ vision: {model: llava}
 """)
     assert with_vision_model.models["vision"].model == "llava"
     assert with_vision_model.models["dialogue"].model == "gemma"
+
+
+def test_roles_name_a_provider_instead_of_an_address(tmp_path):
+    config = write(tmp_path, """
+providers:
+  lan: {name: Ollama LAN, base_url: "http://10.0.0.5:11434/v1", context_length: 16384}
+  openrouter: {api_key_env: MY_OPENROUTER_KEY}
+models:
+  default: {provider: local, model: gemma}
+  actions: {provider: lan, model: small}
+  vision: {model: qwen-vl}
+  lore: {provider: openrouter, model: big}
+""")
+    dialogue, actions, lore = config.models["dialogue"], config.models["actions"], config.models["lore"]
+    assert (dialogue.base_url, dialogue.api_key_env, dialogue.autoload) == ("http://localhost:11434/v1", "", True)
+    assert (actions.base_url, actions.context_length, actions.autoload) == ("http://10.0.0.5:11434/v1", 16384, False)
+    assert config.models["vision"].provider == "local"  # same provider as the default, own model
+    assert (lore.base_url, lore.api_key_env) == ("https://openrouter.ai/api/v1", "MY_OPENROUTER_KEY")
+    assert config.providers["lan"].name == "Ollama LAN" and config.providers["openrouter"].builtin
+
+
+def test_an_unknown_provider_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="unknown provider 'lan'"):
+        write(tmp_path, "models: {default: {provider: lan, model: x}}\n")
+    with pytest.raises(ValueError, match="needs a base_url"):
+        write(tmp_path, "providers: {lan: {name: LAN}}\n")
+
+
+def test_rotation_slots_can_be_off_or_backups_and_name_their_own_provider(tmp_path):
+    config = write(tmp_path, """
+models:
+  default:
+    provider: local
+    model: a
+    rotation:
+      - {model: b, enabled: false}
+      - {provider: openrouter, model: c, backup: true}
+  actions: {model: small}
+""")
+    a, b, c = config.models["dialogue"].entries()
+    assert (a.enabled, a.backup, b.enabled, c.backup, c.base_url) == (True, False, False, True,
+                                                                       "https://openrouter.ai/api/v1")
+    assert [e.model for e in config.models["actions"].entries()] == ["small"]

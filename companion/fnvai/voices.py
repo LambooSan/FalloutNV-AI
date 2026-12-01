@@ -21,8 +21,12 @@ from .bsa import BsaArchive
 log = logging.getLogger(__name__)
 
 REFERENCE_RATE = 22050  # what XTTS works at
+SINGLE_RATE = 24000     # what Qwen3-TTS works at
 _CLIPS = 3
 _MIN_SECONDS, _MAX_SECONDS = 4.0, 11.0
+_SINGLE_SECONDS = 3.0, 7.5  # Qwen3-TTS clones from one short line
+_ENOUGH_CLIPS = 15           # lines of a useful length to pick the most evenly spoken from
+_MAX_CHECKED = 400           # lines looked at for them, at most
 _GAP_SECONDS = 0.35
 
 # Combat barks, pain and other shouted lines make a poor reference: the clone keeps shouting.
@@ -40,7 +44,7 @@ def _mono(audio: np.ndarray) -> np.ndarray:
     return audio.mean(axis=1) if audio.ndim > 1 else audio
 
 
-def _resample(audio: np.ndarray, rate: int, target: int) -> np.ndarray:
+def resample(audio: np.ndarray, rate: int, target: int) -> np.ndarray:
     if rate == target:
         return audio
     duration = audio.size / rate
@@ -82,32 +86,55 @@ class VoiceLibrary:
                     lines[path.name.lower()] = (path.name, path.stat().st_size, path.read_bytes)
         return list(lines.values())
 
+    def _calm_clips(self, voice_type: str, seconds: tuple[float, float], target: int) -> list[np.ndarray]:
+        """Calm lines of a useful length at `target`, the most evenly spoken first (closest to the median
+        loudness of the shortlist)."""
+        candidates = [line for line in self._lines(voice_type) if not _UNSUITABLE.search(line[0])]
+        # Bigger files are longer lines: go from the longest down, telling the length from the file's
+        # header (cheap), and decode only those of a useful length until there are enough to choose from.
+        candidates.sort(key=lambda line: -line[1])
+        clips: list[np.ndarray] = []
+        for _, _, load in candidates[:_MAX_CHECKED]:
+            try:
+                data = load()
+                if not seconds[0] <= sf.info(io.BytesIO(data)).duration <= seconds[1]:
+                    continue
+                audio, rate = sf.read(io.BytesIO(data), dtype="float32")
+            except (RuntimeError, OSError):
+                continue
+            clips.append(resample(_mono(audio), rate, target))
+            if len(clips) >= _ENOUGH_CLIPS:
+                break
+        if not clips:
+            log.warning("no usable voice lines for voice type %s", voice_type)
+            return []
+        loudness = [float(np.sqrt(np.mean(c ** 2))) for c in clips]
+        median = float(np.median(loudness))
+        return [clip for _, clip in sorted(zip(loudness, clips), key=lambda x: abs(x[0] - median))]
+
+    def single(self, voice_type: str) -> Path | None:
+        """One calm line of this voice (3-7 s), for engines that clone from a single clip plus its words.
+        Built once and cached; None if the game has no such line."""
+        cached = self._cache_dir / "single" / f"fnv_{voice_type.lower()}.wav"
+        if cached.exists():
+            return cached
+        clips = self._calm_clips(voice_type, _SINGLE_SECONDS, SINGLE_RATE)
+        if not clips:
+            return None
+        clip = clips[0] * (0.9 / max(float(np.abs(clips[0]).max()), 1e-6))
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(cached, clip, SINGLE_RATE)
+        log.info("single-line voice reference for %s: %.1fs", voice_type, clip.size / SINGLE_RATE)
+        return cached
+
     def reference(self, voice_type: str) -> Path | None:
         """A WAV clip of this voice for cloning, built once and cached. None if the game has no lines for it."""
         cached = self._cache_dir / f"{voice_type.lower()}.wav"
         if cached.exists():
             return cached
-
-        candidates = [line for line in self._lines(voice_type) if not _UNSUITABLE.search(line[0])]
-        # Bigger files are longer lines; decode a shortlist and keep those of a useful length.
-        candidates.sort(key=lambda line: -line[1])
-        clips: list[np.ndarray] = []
-        for _, _, load in candidates[: _CLIPS * 15]:
-            try:
-                audio, rate = sf.read(io.BytesIO(load()), dtype="float32")
-            except (RuntimeError, OSError):
-                continue
-            audio = _mono(audio)
-            if _MIN_SECONDS <= audio.size / rate <= _MAX_SECONDS:
-                clips.append(_resample(audio, rate, REFERENCE_RATE))
-        if not clips:
-            log.warning("no usable voice lines for voice type %s", voice_type)
+        chosen = self._calm_clips(voice_type, (_MIN_SECONDS, _MAX_SECONDS), REFERENCE_RATE)[:_CLIPS]
+        if not chosen:
             return None
-
-        # Prefer evenly spoken lines: closest to the median loudness of the shortlist.
-        loudness = [float(np.sqrt(np.mean(c ** 2))) for c in clips]
-        median = float(np.median(loudness))
-        chosen = [clip for _, clip in sorted(zip(loudness, clips), key=lambda x: abs(x[0] - median))][:_CLIPS]
 
         gap = np.zeros(int(_GAP_SECONDS * REFERENCE_RATE), dtype=np.float32)
         joined = np.concatenate([part for clip in chosen for part in (clip, gap)])

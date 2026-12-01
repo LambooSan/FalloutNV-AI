@@ -4,6 +4,7 @@
 #include "GameData.h"
 #include "GameForms.h"
 #include "GameObjects.h"
+#include "GameEffects.h"  // after GameObjects.h: it needs MagicCaster / MagicTarget
 
 #include <algorithm>
 #include <vector>
@@ -24,6 +25,21 @@ namespace fnvai
 		ConditionEval g_isInCombat = nullptr;
 		ConditionEval g_getItemCount = nullptr;
 		ConditionEval g_getSitting = nullptr;
+		ConditionEval g_getActorValue = nullptr;
+		ConditionEval g_getPlayerTeammate = nullptr;
+
+		ConditionEval g_getReputation = nullptr;
+		ConditionEval g_getReputationThreshold = nullptr;
+		ConditionEval g_getPCFactionAttack = nullptr;
+		ConditionEval g_getPCFactionMurder = nullptr;
+		ConditionEval g_getPCEnemyofFaction = nullptr;
+		ConditionEval g_getCurrentAIProcedure = nullptr;
+		ConditionEval g_getHealthPercentage = nullptr;
+		ConditionEval g_getSleeping = nullptr;
+		constexpr int kSleepStateAsleep = 3;  // GetSleeping: 0 awake .. 3 asleep, 4 wants to wake up
+		// GetReputation / AddReputation index, as the game's own scripts use it.
+		constexpr UInt32 kInfamy = 0;
+		constexpr UInt32 kFame = 1;
 
 		// The game's process lists at 0x11E0E80, laid out as JIP LN reads them (xNVSE's own
 		// ActorProcessManager is marked unverified). Actors near the player are in the
@@ -42,6 +58,20 @@ namespace fnvai
 		{
 			double result = 0;
 			return condition && condition(subject, arg1, arg2, &result) && result != 0;
+		}
+
+		// The number a condition function returns (e.g. GetReputation Rep 1), or 0 if it isn't available.
+		double ValueOf(ConditionEval condition, void* arg1, void* arg2 = nullptr)
+		{
+			double result = 0;
+			return condition && condition(PlayerCharacter::GetSingleton(), arg1, arg2, &result) ? result : 0;
+		}
+
+		// A condition function's value on `subject` (e.g. Ref.GetHealthPercentage), or `fallback`.
+		double StateOf(ConditionEval condition, TESObjectREFR* subject, double fallback)
+		{
+			double result = 0;
+			return condition && condition(subject, nullptr, nullptr, &result) ? result : fallback;
 		}
 
 		// Runs a condition function that takes its form as a parameter (e.g. GetStageDone Quest Stage).
@@ -121,11 +151,34 @@ namespace fnvai
 				const auto* entry = it.Get();
 				if (!entry || !entry->faction)
 					continue;
-				factions.push_back({
+				json faction = {
 					{"name", NameOf(entry->faction)},
 					{"key", FormKey(entry->faction)},
 					{"rank", entry->rank},
-				});
+				};
+				// What the player did to this faction that its members hold against them.
+				json grudge = json::array();
+				if (PlayerAttacked(entry->faction))
+					grudge.push_back("attacked");
+				if (PlayerMurdered(entry->faction))
+					grudge.push_back("murdered");
+				if (EvaluateOn(g_getPCEnemyofFaction, PlayerCharacter::GetSingleton(), entry->faction))
+					grudge.push_back("enemy");
+				if (!grudge.empty())
+					faction["grudge"] = std::move(grudge);
+				if (TESReputation* reputation = entry->faction->reputation)
+				{
+					faction["reputation"] = {
+						{"key", FormKey(reputation)},
+						{"name", NameOf(reputation)},
+						{"fame", ValueOf(g_getReputation, reputation, reinterpret_cast<void*>(kFame))},
+						{"infamy", ValueOf(g_getReputation, reputation, reinterpret_cast<void*>(kInfamy))},
+						// 0..3 each: together they give the reputation's name (Accepted, Shunned, ...)
+						{"fame_level", ValueOf(g_getReputationThreshold, reputation, reinterpret_cast<void*>(kFame))},
+						{"infamy_level", ValueOf(g_getReputationThreshold, reputation, reinterpret_cast<void*>(kInfamy))},
+					};
+				}
+				factions.push_back(std::move(faction));
 			}
 			return factions;
 		}
@@ -161,7 +214,193 @@ namespace fnvai
 			return nullptr;
 		json result = DescribeActor(player);
 		result["is_player"] = true;
+		result["condition"] = PlayerCondition();
+		// In-game hours since the start (GameDaysPassed, FalloutNV.esm 0x39): rumours spread on this clock.
+		if (TESForm* days = LookupFormByID(0x00000039); days && days->typeID == kFormType_TESGlobal)
+			result["game_hours"] = static_cast<TESGlobal*>(days)->data * 24.0;
+		// The time of day (GameHour, 0x38: 0..24), for NPCs not to talk of the setting sun at midnight.
+		if (TESForm* hour = LookupFormByID(0x00000038); hour && hour->typeID == kFormType_TESGlobal)
+			result["clock"] = static_cast<TESGlobal*>(hour)->data;
 		return result;
+	}
+
+	namespace
+	{
+		// An actor value read through the game's GetActorValue condition; false if it couldn't be read
+		// (a 0 from a failed call must not read as a crippled limb).
+		bool ReadActorValue(TESObjectREFR* ref, UInt32 code, double& value)
+		{
+			value = 0;
+			return ref && g_getActorValue && g_getActorValue(ref, reinterpret_cast<void*>(code), nullptr, &value);
+		}
+	}
+
+	json PlayerCondition()
+	{
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (!player)
+			return nullptr;
+		struct Limb { UInt32 code; const char* name; };
+		constexpr Limb kLimbs[] = {{eActorVal_Head, "head"}, {eActorVal_Torso, "torso"},
+			{eActorVal_LeftArm, "left_arm"}, {eActorVal_RightArm, "right_arm"},
+			{eActorVal_LeftLeg, "left_leg"}, {eActorVal_RightLeg, "right_leg"}};
+		json crippled = json::array();
+		for (const Limb& limb : kLimbs)
+		{
+			double value;
+			if (ReadActorValue(player, limb.code, value) && value <= 0)
+				crippled.push_back(limb.name);
+		}
+		json result = {{"crippled", std::move(crippled)}};
+		struct Need { UInt32 code; const char* name; };
+		constexpr Need kNeeds[] = {{eActorVal_RadLevel, "rads"}, {eActorVal_Dehydration, "thirst"},
+			{eActorVal_Hunger, "hunger"}, {eActorVal_Sleepdeprevation, "sleep"}};
+		for (const Need& need : kNeeds)
+		{
+			double value;
+			if (ReadActorValue(player, need.code, value))
+				result[need.name] = static_cast<int>(value);
+		}
+
+		// Active effects: an addiction (a spell of type 10) for as long as it lasts; anything else only
+		// while it wears off (a duration: chems, drink, food), not the constant ones from perks, traits
+		// and worn gear.
+		json effects = json::array();
+		std::vector<std::string> seen;
+		if (EffectNode* list = player->magicTarget.GetEffectList())
+		{
+			for (auto it = list->Begin(); !it.End(); ++it)
+			{
+				ActiveEffect* effect = it.Get();
+				if (!effect || effect->bTerminated || !effect->magicItem)
+					continue;
+				const bool addiction = effect->spellType == SpellItem::kType_Addiction;
+				if (!addiction && !(effect->duration > 0 && effect->timeElapsed < effect->duration))
+					continue;
+				const std::string name = ToUtf8(effect->magicItem->name.m_data);
+				if (name.empty() || std::find(seen.begin(), seen.end(), name) != seen.end())
+					continue;
+				seen.push_back(name);
+				effects.push_back({{"name", name}, {"kind", addiction ? "addiction" : "effect"}});
+				if (effects.size() >= 8)
+					break;
+			}
+		}
+		result["effects"] = std::move(effects);
+		return result;
+	}
+
+	json AidCarried(TESObjectREFR* ref, UInt32 maxCount)
+	{
+		std::vector<std::pair<int, json>> found;
+		for (const auto& [item, count] : CarriedCounts(ref))
+		{
+			if (!item || item->typeID != kFormType_AlchemyItem || count <= 0 || item->IsQuestItem())
+				continue;
+			const std::string name = NameOf(item);
+			if (!name.empty())
+				found.emplace_back(count, json{{"key", FormKey(item)}, {"name", name}, {"count", count}});
+		}
+		std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+		json items = json::array();
+		for (auto& [count, item] : found)
+		{
+			if (items.size() >= maxCount)
+				break;
+			items.push_back(std::move(item));
+		}
+		return items;
+	}
+
+	json PlayerInventory(UInt32 maxCount)
+	{
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		ExtraContainerChanges* changes = player ? ExtraContainerChanges::GetForRef(player) : nullptr;
+		if (!changes || !changes->data || !changes->data->objList)
+			return json::array();
+		struct Kind { UInt8 type; const char* name; };
+		// In this order when the list is cut short: gear is what gets handed over most, and a pile of
+		// junk must not push the armour off the end.
+		constexpr Kind kKinds[] = {{kFormType_TESObjectWEAP, "weapon"}, {kFormType_TESObjectARMO, "armor"},
+			{kFormType_AlchemyItem, "aid"}, {kFormType_TESAmmo, "ammo"}, {kFormType_TESObjectBOOK, "book"},
+			{kFormType_TESObjectMISC, "misc"}};
+		std::vector<std::pair<size_t, json>> found;
+		std::vector<UInt32> seen;
+		for (auto it = changes->data->objList->Begin(); !it.End(); ++it)
+		{
+			TESForm* item = it.Get() ? it.Get()->type : nullptr;
+			if (!item || item->refID == 0x0000000F || item->IsQuestItem()
+				|| std::find(seen.begin(), seen.end(), item->refID) != seen.end())
+				continue;
+			const auto kind = std::find_if(std::begin(kKinds), std::end(kKinds),
+				[item](const Kind& k) { return k.type == item->typeID; });
+			if (kind == std::end(kKinds))
+				continue;  // keys and anything else that isn't something to hand over
+			seen.push_back(item->refID);
+			const int count = ItemCount(player, item->refID);
+			const std::string name = NameOf(item);
+			if (count <= 0 || name.empty())
+				continue;
+			// Worn copies are not the player's to give away by a word: only what's spare in the pack.
+			const int worn = WornCount(player, item);
+			json entry{{"key", FormKey(item)}, {"name", name}, {"count", count}, {"kind", kind->name}};
+			if (worn)
+				entry["worn"] = worn;
+			found.emplace_back(kind - std::begin(kKinds), std::move(entry));
+		}
+		std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		json items = json::array();
+		for (auto& [rank, item] : found)
+		{
+			if (items.size() >= maxCount)
+				break;
+			items.push_back(std::move(item));
+		}
+		return items;
+	}
+
+	std::string DisplayName(TESForm* form)
+	{
+		return NameOf(form);
+	}
+
+	json KeyOf(TESForm* form)
+	{
+		return FormKey(form);
+	}
+
+	int WornCount(TESObjectREFR* ref, TESForm* item)
+	{
+		ExtraContainerChanges* changes = ref ? ExtraContainerChanges::GetForRef(ref) : nullptr;
+		if (!changes || !changes->data || !changes->data->objList || !item)
+			return 0;
+		ExtraContainerChanges::EntryData* entry = changes->data->objList->FindForItem(item);
+		if (!entry || !entry->extendData)
+			return 0;
+		int worn = 0;
+		for (auto it = entry->extendData->Begin(); !it.End(); ++it)
+		{
+			ExtraDataList* extra = it.Get();
+			if (extra && (extra->HasType(kExtraData_Worn) || extra->HasType(kExtraData_WornLeft)))
+				++worn;
+		}
+		return worn;
+	}
+
+	std::vector<std::pair<TESForm*, int>> CarriedCounts(TESObjectREFR* ref)
+	{
+		std::vector<std::pair<TESForm*, int>> counts;
+		ExtraContainerChanges* changes = ref ? ExtraContainerChanges::GetForRef(ref) : nullptr;
+		if (!changes || !changes->data || !changes->data->objList)
+			return counts;
+		for (auto it = changes->data->objList->Begin(); !it.End(); ++it)
+		{
+			TESForm* item = it.Get() ? it.Get()->type : nullptr;
+			if (!item || std::any_of(counts.begin(), counts.end(), [item](const auto& c) { return c.first == item; }))
+				continue;
+			counts.emplace_back(item, ItemCount(ref, item->refID));
+		}
+		return counts;
 	}
 
 	void SetQuestConditions(ConditionEval stageDone, ConditionEval completed, ConditionEval running)
@@ -223,8 +462,33 @@ namespace fnvai
 
 	json QuestStates()
 	{
+		// The quests lore depends on, plus every quest the player has had an objective of (the Pip-Boy's
+		// list), with each objective's state: bit 0 shown, bit 1 done.
+		std::vector<TESQuest*> quests(g_watchedQuests);
+		std::vector<std::pair<TESQuest*, json>> objectives;
+		if (PlayerCharacter* player = PlayerCharacter::GetSingleton())
+		{
+			for (auto it = player->questObjectiveList.Begin(); !it.End(); ++it)
+			{
+				BGSQuestObjective* objective = it.Get();
+				TESQuest* quest = objective ? objective->quest : nullptr;
+				if (!quest)
+					continue;
+				if (std::find(quests.begin(), quests.end(), quest) == quests.end())
+					quests.push_back(quest);
+				auto entry = std::find_if(objectives.begin(), objectives.end(),
+					[quest](const auto& o) { return o.first == quest; });
+				if (entry == objectives.end())
+				{
+					objectives.emplace_back(quest, json::array());
+					entry = objectives.end() - 1;
+				}
+				entry->second.push_back({objective->objectiveId, objective->status});
+			}
+		}
+
 		json states = json::array();
-		for (TESQuest* quest : g_watchedQuests)
+		for (TESQuest* quest : quests)
 		{
 			json done = json::array();
 			for (auto it = quest->stages.Begin(); !it.End(); ++it)
@@ -239,18 +503,24 @@ namespace fnvai
 				{"completed", Evaluate(g_getQuestCompleted, quest)},
 				{"running", Evaluate(g_getQuestRunning, quest)},
 			});
+			auto entry = std::find_if(objectives.begin(), objectives.end(),
+				[quest](const auto& o) { return o.first == quest; });
+			if (entry != objectives.end())
+				states.back()["objectives"] = std::move(entry->second);
 		}
 		return states;
 	}
 
 	void SetActorConditions(ConditionEval dead, ConditionEval lineOfSight, ConditionEval inCombat,
-		ConditionEval itemCount, ConditionEval sitting)
+		ConditionEval itemCount, ConditionEval sitting, ConditionEval actorValue, ConditionEval playerTeammate)
 	{
 		g_getDead = dead;
 		g_getLineOfSight = lineOfSight;
 		g_isInCombat = inCombat;
 		g_getItemCount = itemCount;
 		g_getSitting = sitting;
+		g_getActorValue = actorValue;
+		g_getPlayerTeammate = playerTeammate;
 	}
 
 	bool CanGesture(TESObjectREFR* ref)
@@ -281,8 +551,9 @@ namespace fnvai
 
 	namespace
 	{
-		// Living actors in the high-process bucket within maxDistance of the player, with distances.
-		std::vector<std::pair<float, TESObjectREFR*>> ActorsNearPlayer(float maxDistance)
+		// Actors in the high-process bucket within maxDistance of the player, with distances: the
+		// living ones, or with `dead` the bodies (the dead stay in the bucket while their cell is loaded).
+		std::vector<std::pair<float, TESObjectREFR*>> ActorsNearPlayer(float maxDistance, bool dead = false)
 		{
 			std::vector<std::pair<float, TESObjectREFR*>> found;
 			PlayerCharacter* player = PlayerCharacter::GetSingleton();
@@ -297,7 +568,7 @@ namespace fnvai
 					continue;
 				if (ref->typeID != kFormType_Character && ref->typeID != kFormType_Creature)
 					continue;
-				if (EvaluateOn(g_getDead, ref))
+				if (EvaluateOn(g_getDead, ref) != dead)
 					continue;
 				const float distance = GetDistance3D(player, ref);
 				if (distance <= maxDistance)
@@ -326,6 +597,83 @@ namespace fnvai
 		return fighting;
 	}
 
+	void SetFactionConditions(ConditionEval reputation, ConditionEval reputationThreshold, ConditionEval factionAttack,
+		ConditionEval factionMurder, ConditionEval enemyOfFaction)
+	{
+		g_getReputation = reputation;
+		g_getReputationThreshold = reputationThreshold;
+		g_getPCFactionAttack = factionAttack;
+		g_getPCFactionMurder = factionMurder;
+		g_getPCEnemyofFaction = enemyOfFaction;
+	}
+
+	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,
+		ConditionEval sleeping)
+	{
+		g_getCurrentAIProcedure = currentAIProcedure;
+		g_getHealthPercentage = healthPercentage;
+		g_getSleeping = sleeping;
+	}
+
+	std::vector<TESFaction*> FactionsOf(TESObjectREFR* ref)
+	{
+		std::vector<TESFaction*> factions;
+		if (!ref || !ref->baseForm || ref->baseForm->typeID != kFormType_TESNPC)
+			return factions;
+		for (auto it = static_cast<TESNPC*>(ref->baseForm)->baseData.factionList.Begin(); !it.End(); ++it)
+		{
+			if (it.Get() && it.Get()->faction)
+				factions.push_back(it.Get()->faction);
+		}
+		return factions;
+	}
+
+	bool PlayerAttacked(TESFaction* faction)
+	{
+		return EvaluateOn(g_getPCFactionAttack, PlayerCharacter::GetSingleton(), faction);
+	}
+
+	bool PlayerMurdered(TESFaction* faction)
+	{
+		return EvaluateOn(g_getPCFactionMurder, PlayerCharacter::GetSingleton(), faction);
+	}
+
+	TESReputation* ReputationOf(TESObjectREFR* ref)
+	{
+		for (TESFaction* faction : FactionsOf(ref))
+		{
+			if (faction->reputation)
+				return faction->reputation;
+		}
+		return nullptr;
+	}
+
+	std::vector<TESObjectREFR*> ActorsAround(float maxDistance)
+	{
+		std::vector<TESObjectREFR*> actors;
+		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance))
+			actors.push_back(ref);
+		return actors;
+	}
+
+	bool InCombat(TESObjectREFR* ref)
+	{
+		return EvaluateOn(g_isInCombat, ref);
+	}
+
+	bool IsPlayerTeammate(TESObjectREFR* ref)
+	{
+		return EvaluateOn(g_getPlayerTeammate, ref);
+	}
+
+	int ActorValue(TESObjectREFR* ref, UInt32 code)
+	{
+		double result = 0;
+		if (!ref || !g_getActorValue || !g_getActorValue(ref, reinterpret_cast<void*>(code), nullptr, &result))
+			return 0;
+		return static_cast<int>(result);
+	}
+
 	json NearbyActors(float maxDistance, UInt32 maxCount)
 	{
 		auto found = ActorsNearPlayer(maxDistance);
@@ -344,6 +692,28 @@ namespace fnvai
 			actors.push_back(std::move(actor));
 		}
 		return actors;
+	}
+
+	json NearbyBodies(float maxDistance, UInt32 maxCount)
+	{
+		auto found = ActorsNearPlayer(maxDistance, true);
+		std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		if (found.size() > maxCount)
+			found.resize(maxCount);
+		json bodies = json::array();
+		for (const auto& [distance, ref] : found)
+		{
+			TESForm* base = ref->baseForm;
+			if (!base)
+				continue;
+			bodies.push_back({
+				{"ref_id", ref->refID},
+				{"name", NameOf(base)},
+				{"kind", base->typeID == kFormType_TESNPC ? "npc" : "creature"},
+				{"distance", static_cast<int>(distance)},
+			});
+		}
+		return bodies;
 	}
 
 	json DescribeActor(TESObjectREFR* ref)
@@ -372,15 +742,30 @@ namespace fnvai
 			}
 		}
 		TESObjectWEAP* weapon = actor->GetEquippedWeapon();
+		// DefaultFollowPlayerClose (what "follow" gives them): following the player right now, whoever
+		// told them to, so the companion can't lose track of a follower.
+		constexpr UInt32 kFollowPlayerPackageId = 0x00119230;
+		TESPackage* package = actor->baseProcess ? actor->baseProcess->GetCurrentPackage() : nullptr;
 
 		json result = {
 			{"ref_id", ref->refID},
+			// The player's teammate (Boone, ED-E...): part of the player's party, not a bystander.
+			// Byte 0x18D of Actor, as xNVSE's GameObjects.h notes it.
+			{"teammate", *(reinterpret_cast<const UInt8*>(actor) + 0x18D) != 0},
 			{"wearing", std::move(wearing)},
 			{"weapon", weapon ? NameOf(reinterpret_cast<TESForm*>(weapon)) : std::string()},
 			{"weapon_out", actor->IsWeaponOut()},
 			{"caps", ItemCount(ref, 0x0000000F)},
 			{"in_combat", EvaluateOn(g_isInCombat, ref)},
 			{"fighting_player", FightsPlayer(ref)},
+			{"follows_player", package && package->refID == kFollowPlayerPackageId},
+			// What the AI is doing right now (16 FLEE, 35 FLEE_NON_COMBAT, 13 COMBAT, ...), how hurt they
+			// are (0..1) and how brave (Confidence 0 cowardly .. 4 foolhardy): a fleeing NPC doesn't threaten.
+			{"ai_procedure", static_cast<int>(StateOf(g_getCurrentAIProcedure, ref, -1))},
+			{"health", StateOf(g_getHealthPercentage, ref, 1)},
+			// Asleep in bed: doesn't overhear, and wakes up (the companion sends npc_wake) when spoken to.
+			{"sleeping", static_cast<int>(StateOf(g_getSleeping, ref, 0)) == kSleepStateAsleep},
+			{"confidence", ActorValue(ref, eActorVal_Confidence)},
 			{"base_id", base->refID},
 			{"base_key", FormKey(base)},
 			{"name", NameOf(base)},
@@ -390,6 +775,10 @@ namespace fnvai
 			// get their voice from a template, and their base form is a runtime copy.
 			{"voice_key", FormKey(reinterpret_cast<TESForm*>(static_cast<TESActorBase*>(base)->baseData.voiceType))},
 		};
+
+		// The player's party: what medicine, food and drink they carry, to patch the player up with.
+		if (result["teammate"].get<bool>() || result["follows_player"].get<bool>())
+			result["aid"] = AidCarried(ref, 10);
 
 		if (isNpc)
 		{

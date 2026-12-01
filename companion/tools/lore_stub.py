@@ -19,69 +19,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fnvai.esm import DEFAULT_MASTERS, FormIndex, NpcRecord, read_npcs  # noqa: E402
+from fnvai.esm import FormIndex  # noqa: E402
 from fnvai.lore import Lore  # noqa: E402
+from fnvai.npcs import CORPSE_PREFIXES, Catalog, stub  # noqa: E402
 
 COMPANION_DIR = Path(__file__).resolve().parents[1]
-MERCHANT_HINTS = ("vendor", "merchant", "trader", "caravan")
-CORPSE_PREFIXES = ("труп", "corpse", "dead ")
-
-
-def meaningful_faction(edid: str) -> bool:
-    """Factions that say something about the person, not scripting helpers (dialogue groups, armor, idles)."""
-    lowered = edid.lower()
-    return not (lowered.endswith("dialoguefaction") or lowered.startswith("armor")
-                or lowered in ("generalidlefaction", "smokerfaction"))
-
-
-def describe(index: FormIndex, key: str) -> str:
-    info = index._forms.get(key)
-    if info is None:
-        return key
-    return info.name or info.edid
-
-
-def places(index: FormIndex, npc: NpcRecord) -> list[str]:
-    found = []
-    for cell in npc.cell_keys:
-        info = index._forms.get(cell)
-        if info and info.name:
-            found.append(info.name)
-    found += [f"у «{describe(index, marker)}»" for marker in npc.near_marker_keys]
-    return list(dict.fromkeys(found))
-
-
-def guess_region(lore: Lore, index: FormIndex, npc: NpcRecord) -> str | None:
-    cell_edids = [index._forms[c].edid.lower() for c in npc.cell_keys if c in index._forms]
-    marker_names = " ".join(describe(index, m) for m in npc.near_marker_keys).lower()
-    for region in lore._regions.values():
-        if any(e.startswith(p) for e in cell_edids for p in region.cell_prefixes):
-            return region.id
-        if region.id.lower() in marker_names or any(p in marker_names for p in region.cell_prefixes if len(p) > 3):
-            return region.id
-    return None
-
-
-def stub(lore: Lore, index: FormIndex, npc: NpcRecord) -> str:
-    factions = [(index._forms.get(k), rank) for k, rank in npc.faction_keys]
-    faction_text = ", ".join(f.edid for f, _ in factions if f and meaningful_faction(f.edid)) or "нет"
-    merchant = any(f and any(h in f.edid.lower() for h in MERCHANT_HINTS) for f, _ in factions)
-    region = guess_region(lore, index, npc)
-    lines = [
-        f"# {npc.name or npc.edid} — {'женщина' if npc.female else 'мужчина'}, {describe(index, npc.race_key)}"
-        f" · голос {describe(index, npc.voice_key) if npc.voice_key else '—'}",
-        f"# Где: {', '.join(places(index, npc)) or 'не размещён (появляется скриптом или в уровневом списке)'}",
-        f"# Фракции: {faction_text}",
-    ]
-    if npc.template_key:
-        lines.append(f"# Шаблон: {describe(index, npc.template_key)} (часть черт берётся оттуда)")
-    lines.append(f"{npc.edid}:")
-    lines.append(f"  region: {region}" if region else "  # region: [ID региона из lore/regions]")
-    lines += ["  bio: >-", "    [Who they are, what they do here, what they know and care about.]",
-              "  speech: [How they talk.]"]
-    if merchant:
-        lines.append("  merchant: true  # судя по фракциям, торгует — проверьте")
-    return "\n".join(lines)
 
 
 def main() -> int:
@@ -100,10 +42,7 @@ def main() -> int:
 
     index = FormIndex.build(args.data_dir, args.code_page, COMPANION_DIR / "cache")
     lore = Lore(COMPANION_DIR / "lore", index)
-    npcs: list[NpcRecord] = []
-    for master in DEFAULT_MASTERS:
-        if (args.data_dir / master).exists():
-            npcs += read_npcs(args.data_dir / master, args.code_page)
+    npcs = Catalog.build(args.data_dir, args.code_page, COMPANION_DIR / "cache", index).npcs
 
     name_counts = collections.Counter(n.name for n in npcs if n.name)
     chosen = []
@@ -118,8 +57,7 @@ def main() -> int:
             continue
         if args.near:
             needle = args.near.lower()
-            where = " ".join(places(index, npc)).lower() + " " + " ".join(
-                index._forms[c].edid.lower() for c in npc.cell_keys if c in index._forms)
+            where = " ".join(npc.places).lower() + " " + " ".join(c.lower() for c in npc.cells)
             if needle not in where:
                 continue
         chosen.append(npc)
@@ -130,7 +68,7 @@ def main() -> int:
     if not args.generic:
         fresh = [n for n in fresh if name_counts[n.name] < 3]
 
-    text = "\n\n".join(stub(lore, index, npc) for npc in sorted(fresh, key=lambda n: n.name)) + "\n"
+    text = "\n\n".join(stub(lore, npc) for npc in sorted(fresh, key=lambda n: n.name)) + "\n"
     print(f"# {len(chosen)} found, {len(chosen) - len([n for n in chosen if n.edid.lower() not in existing])} "
           f"already in lore, {len(fresh)} stubs"
           + (f", {len(crowd)} crowd NPCs left out (--generic)" if crowd and not args.generic else ""), file=sys.stderr)

@@ -20,9 +20,8 @@ import time
 from ctypes import wintypes
 
 import numpy as np
-from openai import AsyncOpenAI
-
 from .config import LLMConfig, VisionConfig
+from .llm import Endpoint, Rotation, log_failure, log_timing
 
 log = logging.getLogger(__name__)
 
@@ -77,11 +76,12 @@ class FrameGrabber:
             if camera is None:
                 return None
             try:
-                for _ in range(10):  # None means "no new frame since last grab": a running game draws constantly
+                for _ in range(50):  # None means "no new frame since last grab": a running game draws constantly
                     frame = camera.grab(region=region)
                     if frame is not None:
                         return frame
                     time.sleep(0.02)
+                log.warning("no new frame from the game window in 1s (paused, minimized or covered?)")
                 return None
             except Exception as error:
                 log.warning("screen capture failed (%s), %s", error.__class__.__name__,
@@ -131,11 +131,8 @@ class VisionModel:
     """The `models.vision` role: a chat model that accepts images."""
 
     def __init__(self, model: LLMConfig, vision: VisionConfig):
-        self._model = model.model
         self._max_width = vision.max_width
-        self._reasoning_effort = model.reasoning_effort
-        self._client = AsyncOpenAI(base_url=model.base_url, api_key=model.api_key or "missing-key",
-                                   timeout=vision.timeout_seconds)
+        self._rotation = Rotation(model, vision.timeout_seconds)
 
     def _encode(self, image) -> str:
         if image.width > self._max_width:
@@ -146,18 +143,18 @@ class VisionModel:
 
     async def describe(self, image, facing: str | None = None) -> str:
         who = f"The person in the middle of the frame is probably {facing}." if facing else ""
-        extra = {"reasoning_effort": self._reasoning_effort} if self._reasoning_effort else {}
-        response = await self._client.chat.completions.create(
-            model=self._model,
-            max_tokens=200,
-            temperature=0.2,
-            extra_body=extra or None,
-            messages=[{"role": "user", "content": [
-                {"type": "text", "text": _DESCRIBE.format(who=who)},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + self._encode(image)}},
-            ]}],
-        )
-        return (response.choices[0].message.content or "").strip()
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": _DESCRIBE.format(who=who)},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + self._encode(image)}},
+        ]}]
+
+        async def ask(endpoint: Endpoint) -> str:
+            started = time.perf_counter()
+            response = await endpoint.create(messages, 0.2, 200)
+            log_timing("vision" + endpoint.tag, started, response)
+            return (response.choices[0].message.content or "").strip()
+
+        return await self._rotation.run("vision", ask)
 
 
 class Sight:
@@ -176,8 +173,8 @@ class Sight:
                 return None
             facing = (message.get("npc") or {}).get("name")
             text = await self._model.describe(image, facing)
-        except Exception:
-            log.exception("vision failed")
+        except Exception as error:
+            log_failure(log, "vision failed", error)
             return None
         log.info("sees (%.1fs): %s", time.perf_counter() - started, text)
         return text or None

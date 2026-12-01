@@ -1,4 +1,4 @@
-from fnvai.dialogue import Dialogue, strip_stage_directions
+from fnvai.dialogue import Dialogue, Surroundings, strip_stage_directions
 
 
 def test_stage_directions_are_not_spoken():
@@ -7,6 +7,8 @@ def test_stage_directions_are_not_spoken():
     assert strip_stage_directions(narrated) == "Держи, парень, вот тебе три связки динамита."
     assert strip_stage_directions("Ну [вздыхает] ладно.") == "Ну ладно."
     assert strip_stage_directions("Цена (за штуку) двадцать пять.") == "Цена (за штуку) двадцать пять."
+    assert strip_stage_directions("(вскрикивает) Простите! Я стою... (всхлипывает) Не надо!") == \
+        "Простите! Я стою... Не надо!"
 
 
 async def test_whole_reply_of_narration_is_asked_again():
@@ -115,3 +117,59 @@ async def test_normal_reply_with_latin_word_is_kept():
     model = ScriptedModel("Держи свой Pip-Boy при себе.")
     assert await Dialogue(model, history_turns=4).reply(NPC, None, "Привет", "ru") == "Держи свой Pip-Boy при себе."
     assert model.calls == 1
+
+
+async def test_npcs_know_who_died_or_left():
+    model = ScriptedModel("Привет.", "Ну?", "Ужас.")
+    dialogue = Dialogue(model, history_turns=4)
+    trudy, sunny, joe = {"ref_id": 1, "name": "Труди"}, {"ref_id": 2, "name": "Санни"}, {"ref_id": 3, "name": "Джо"}
+    await dialogue.reply(sunny, {"name": "Курьер"}, "Привет", "ru", audience=[sunny, trudy, joe])
+    await dialogue.interject(joe, {"name": "Курьер"}, "ru", audience=[joe, trudy])
+    # Sunny lies dead, Joe walked off; Trudy remembers both talking
+    around = Surroundings(frozenset({1}), ({"ref_id": 2, "name": "Санни", "kind": "npc"},))
+    await dialogue.reply(trudy, {"name": "Курьер"}, "Что случилось?", "ru", audience=[trudy], around=around)
+    system = model.seen[-1][0]["content"]
+    assert "Lying dead nearby: Санни." in system
+    assert "Санни, who was here earlier, is dead now." in system
+    assert "No longer here: Джо." in system
+
+
+async def test_npc_spoken_to_by_another_npc_answers_them():
+    model = ScriptedModel("Папа, скажи хоть что-нибудь!", "Сэмми, дочка... прости меня.")
+    dialogue = Dialogue(model, history_turns=4)
+    sammy, frank = {"ref_id": 1, "name": "Сэмми"}, {"ref_id": 2, "name": "Фрэнк"}
+    await dialogue.reply(sammy, PLAYER, "Скажи ему всё.", "ru", audience=[sammy, frank])
+    assert await dialogue.interject(frank, PLAYER, "ru", audience=[sammy, frank], by=sammy)
+    assert "Сэмми just said that to you" in model.seen[-1][-1]["content"]
+    assert dialogue.memory.lines(1)[-1].addressee == "Сэмми"  # said to her, not to the player
+
+
+async def test_staying_quiet_with_a_stray_bracket():
+    dialogue = Dialogue(ScriptedModel("-)"), history_turns=4)
+    assert await dialogue.greet(TRUDY, PLAYER, "You heard news.", "ru") is None
+
+
+async def test_a_reply_that_speaks_for_someone_else_is_not_said():
+    sunny = {"ref_id": 1, "name": "Санни Смайлс", "follows_player": True}
+    ranger = {"ref_id": 2, "name": "Рейнджер Кадлоу"}
+    model = ScriptedModel("(Рейнджер Кадлоу, to Курьер) Не бойся, я не кусаюсь.",
+                          "(Рейнджер Кадлоу, to Курьер) Не делай резких движений.")
+    dialogue = Dialogue(model, history_turns=4)
+    assert await dialogue.interject(sunny, PLAYER, "ru", audience=[ranger, sunny], by=ranger) is None
+    model = ScriptedModel("(Рейнджер Кадлоу, to Курьер) Не бойся.", "Рейнджер своё дело знает.")
+    dialogue = Dialogue(model, history_turns=4)
+    assert await dialogue.interject(sunny, PLAYER, "ru", audience=[ranger, sunny], by=ranger) == \
+        "Рейнджер своё дело знает."
+    # The ranger is told whose company Санни is.
+    model = ScriptedModel("Присаживайся.")
+    await Dialogue(model, history_turns=4).reply(ranger, PLAYER, "Можно погреться?", "ru", audience=[ranger, sunny])
+    assert "Санни Смайлс (Курьер's companion" in model.seen[0][0]["content"]
+
+
+async def test_a_reply_stops_where_it_starts_speaking_for_others():
+    sunny = {"ref_id": 1, "name": "Санни Смайлс", "follows_player": True}
+    henry = {"ref_id": 2, "name": "Доктор Генри"}
+    model = ScriptedModel("Ой, LambooSan, ну ты и рассказчик!\n\n[Доктор Генри, to Санни Смайлс] Доктор, вы же "
+                          "понимаете.\n\n[Доктор Генри, to Санни Смайлс] Мы сделаем")
+    assert await Dialogue(model, history_turns=4).reply(sunny, PLAYER, "Ну?", "ru", audience=[sunny, henry]) == \
+        "Ой, LambooSan, ну ты и рассказчик!"

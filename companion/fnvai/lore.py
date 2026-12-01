@@ -40,6 +40,7 @@ class QuestState:
     done: set[int] = field(default_factory=set)
     completed: bool = False
     running: bool = False
+    objectives: dict[int, int] = field(default_factory=dict)  # objective id -> status (1 shown, 2 done)
 
 
 QuestStates = dict[str, QuestState]  # form key -> state
@@ -52,7 +53,8 @@ def parse_quest_states(raw: list | None) -> QuestStates:
         key = item.get("key") or {}
         if key.get("mod"):
             states[form_key(key["mod"], int(key["id"]))] = QuestState(
-                set(item.get("done") or []), bool(item.get("completed")), bool(item.get("running")))
+                set(item.get("done") or []), bool(item.get("completed")), bool(item.get("running")),
+                {int(i): int(s) for i, s in item.get("objectives") or []})
     return states
 
 
@@ -64,6 +66,18 @@ class Good:
     name: str  # localized
     price: int  # caps per piece; 0 = they would only give it away
     max_count: int
+    kind: str = ""  # for what the player carries: aid (food, drink, chems), misc, ammo, weapon, armor, book
+
+
+@dataclass(frozen=True)
+class CustomAction:
+    """A deed of the lore's own (lore/actions.yaml), made of steps the game plugin allows: {player} pays
+    for the drinks, then the player, or everyone around, drinks one."""
+    id: str
+    description: str             # for the actions model; {player} is filled in
+    drinks: tuple[Good, ...]     # what can be poured; Good.price is per drink
+    everyone: bool = False       # a round: everyone around who heard it drinks, the player too
+    done: str = ""               # what everyone present remembers; {player}, {amount}, {drink}, {count}
 
 
 @dataclass
@@ -74,10 +88,21 @@ class NpcContext:
     mute: bool = False  # animals and other creatures that cannot talk
     merchant: bool = False  # may open the barter menu
     goods: list[Good] = field(default_factory=list)
+    actions: list[CustomAction] = field(default_factory=list)  # lore/actions.yaml ones this NPC offers
     faction_lines: list[str] = field(default_factory=list)
     region_facts: list[str] = field(default_factory=list)
+    regions: list[str] = field(default_factory=list)  # region ids, e.g. for who hears a rumour
     world_facts: list[str] = field(default_factory=list)
     glossary: dict[str, str] = field(default_factory=dict)  # English term -> localized term
+    family: list[Relative] = field(default_factory=list)  # lore `family:`
+    jobs: list[str] = field(default_factory=list)  # the player's quests this NPC has a part in
+
+
+@dataclass(frozen=True)
+class Relative:
+    edid: str
+    name: str      # localized, as the game shows it
+    relation: str  # who they are to the NPC: mother, son...
 
 
 @dataclass
@@ -90,6 +115,7 @@ class Region:
 class Lore:
     def __init__(self, lore_dir: Path, index: FormIndex | None = None):
         self.index = index or FormIndex()
+        self.quest_book = None  # QuestBook, once the game's files are read: who has a part in which quest
         self.lore_dir = lore_dir
         self.reload()
 
@@ -111,6 +137,7 @@ class Lore:
         for path in sorted((lore_dir / "npcs").glob("*.yaml")):
             for edid, entry in (_load(path) or {}).items():
                 self._npcs[edid.lower()] = entry or {}
+        self._actions: dict[str, dict] = _load(lore_dir / "actions.yaml") or {}
         self._bad_conditions: set[str] = set()
         log.info("lore: %d bios, %d regions, %d factions, %d world facts, %d quests in conditions",
                  len(self._npcs), len(self._regions), len(self._factions), len(self._world_facts),
@@ -128,6 +155,11 @@ class Lore:
             # Unknown to this install (or index not built yet): readable English instead of a raw ID.
             return _CAMEL_WORDS.sub(" ", key)
         return _PLACEHOLDER.sub(name_for, text)
+
+    def _name_of(self, edid: str) -> str:
+        """The in-game name for an EditorID, even one {placeholders} can't hold ("1EFrankWeathers")."""
+        info = self.index.by_edid(edid)
+        return info.name if info and info.name else _CAMEL_WORDS.sub(" ", edid)
 
     def _edid(self, key: dict | None) -> str:
         info = self.index.get(key)
@@ -235,11 +267,55 @@ class Lore:
             mute=mute,
             merchant=bool(entry.get("merchant", False)),
             goods=self._goods(entry.get("goods")),
+            actions=self._custom_actions(edid),
             faction_lines=[self.resolve(line) for line in factions],
             region_facts=[fact for region in regions for fact in self._texts(region.facts, quests)],
+            regions=[region.id for region in regions],
             world_facts=self._texts(self._world_facts, quests),
             glossary=self._glossary.get(language) or {},
+            family=[Relative(str(who), self._name_of(str(who)), str(relation).lower())
+                    for who, relation in (entry.get("family") or {}).items() if who and relation],
+            jobs=self._jobs(npc, quests),
         )
+
+    def _jobs(self, npc: dict, quests: QuestStates) -> list[str]:
+        key = npc.get("base_key") or {}
+        if self.quest_book is None or not key.get("mod"):
+            return []
+        return self.quest_book.jobs_for(form_key(key["mod"], int(key["id"])), quests)
+
+    def quests_seen(self, npc: dict, news: list, quests: QuestStates) -> list[str]:
+        """A companion's view of the player's quests: what they were there for (memory's QuestNews)."""
+        if self.quest_book is None or not news:
+            return []
+        key = npc.get("base_key") or {}
+        npc_key = form_key(key["mod"], int(key["id"])) if key.get("mod") else ""
+        return self.quest_book.seen_along(news, quests, npc_key)
+
+    def kin(self, npc: dict, actors: list[dict]) -> list[tuple[dict, str]]:
+        """Which of `actors` are `npc`'s family (lore `family:`), with who they are to them."""
+        entry = self._npcs.get(self._edid(npc.get("base_key")).lower(), {})
+        family = {str(k).lower(): str(v).lower() for k, v in (entry.get("family") or {}).items()}
+        if not family:
+            return []
+        return [(a, family[self._edid(a.get("base_key")).lower()]) for a in actors
+                if a.get("ref_id") != npc.get("ref_id") and self._edid(a.get("base_key")).lower() in family]
+
+    def _custom_actions(self, edid: str) -> list[CustomAction]:
+        """The actions of lore/actions.yaml whose `who:` names this NPC, with drinks this install has."""
+        found = []
+        for action_id, spec in self._actions.items():
+            spec = spec or {}
+            if edid.lower() not in {str(w).lower() for w in spec.get("who") or []}:
+                continue
+            drinks = tuple(g for g in self._goods([{"item": item, "price": price, "max": 1}
+                                                   for item, price in (spec.get("drinks") or {}).items()])
+                           if self.index.by_edid(g.edid).type == "ALCH")
+            if not drinks:
+                continue  # nothing to pour in this install
+            found.append(CustomAction(action_id, str(spec.get("description") or "").strip(), drinks,
+                                      bool(spec.get("everyone")), str(spec.get("done") or "").strip()))
+        return found
 
     def _goods(self, items: list | None) -> list[Good]:
         goods = []

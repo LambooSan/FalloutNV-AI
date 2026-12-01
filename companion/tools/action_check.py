@@ -51,6 +51,11 @@ CASES = [
                                "Чет: Смотри, только руками ничего не трогай."], "trade", None),
     ("Джо Кобб", False, False, [], ["Курьер: Убирайся из города, урод.",
                                      "Джо Кобб: Ну всё, ты сам напросился! Сейчас я тебя взорву!"], "attack", None),
+    # From the game: a private is shooting the player; his sergeant sides with the player, not against.
+    ("Первый сержант Астор", False, False, [], [
+        "Курьер: Рядовой Эдвардс поднял на меня оружие и уже обойму в меня всадил. Я буду самообороняться.",
+        "Первый сержант Астор: Действуй, Курьер! Эдвардс, ты сам выбрал свою участь! Не смей промахиваться, "
+        "убей этого ублюдка, пока он не снес тебе башку!"], "none", None),
     ("Труди", True, False, [], ["Курьер: Ты на меня злишься?",
                                  "Труди: Злюсь, конечно, но драться я с тобой не буду."], "none", None),
     ("Ринго", False, False, [], ["Курьер: Я разобрался с Подрывниками.",
@@ -81,7 +86,9 @@ async def main() -> int:
         npc = {"name": name, "fighting_player": fight}
         actions = available_actions(npc, merchant, following, goods, fight)
         started = time.perf_counter()
-        choices = await picker.pick(npc, "Курьер", conversation, actions, goods)
+        attackers = ["Рядовой Эдвардс"] if "Эдвардс" in conversation[-1] else None
+        decision = await picker.pick(npc, "Курьер", conversation, actions, goods, attackers=attackers)
+        choices = decision.choices
         got = tuple(c.action for c in choices) or ("none",)
         want = expected if isinstance(expected, tuple) else (expected,)
         first = choices[0] if choices else None
@@ -91,6 +98,8 @@ async def main() -> int:
         shown = ", then ".join(c.describe() for c in choices) or "none"
         print(f"{'OK ' if ok else 'BAD'} {time.perf_counter() - started:4.1f}s {name}: {shown}"
               f"  (expected {' + '.join(want)}{f' {numbers}' if numbers else ''})  | {conversation[-1]}")
+        if decision.rumor:
+            print(f"    rumour: {decision.rumor}")
     print(f"{len(CASES) - wrong}/{len(CASES)} right")
     return 1 if wrong else 0
 

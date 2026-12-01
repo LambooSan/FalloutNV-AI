@@ -18,3 +18,7 @@ companion/cache/
 
 # Local settings (may contain API keys)
 companion/config.yaml
+
+# API keys typed into the settings panel, and the player's own model presets
+companion/keys.yaml
+companion/presets/mine/

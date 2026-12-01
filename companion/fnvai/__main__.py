@@ -6,39 +6,10 @@ import logging
 import webbrowser
 from pathlib import Path
 
-from .actions import ActionPicker, Actions
-from .config import MODEL_ROLES, load_config
-from .dialogue import Dialogue
-from .llm import create_model
-from .lore import Lore
-from .model_loader import ModelLoader, server_root
+from .config import load_config
+from .runtime import Flags, Runtime, roles_in_use
 from .server import serve
-from .speech import Player, Speech
-from .tts import create_engine
-from .vision import FrameGrabber, Sight, VisionModel
-from .voice import VoiceInput
 from .web import LogBuffer, Status, start as start_web
-
-
-def roles_in_use(config, args) -> list[str]:
-    roles = ["dialogue"]
-    if config.actions_enabled and not args.mock:
-        roles.append("actions")
-    if config.vision.enabled and not args.no_vision and not args.mock:
-        roles.append("vision")
-    return roles
-
-
-def model_loaders(config, args) -> list[ModelLoader]:
-    """One loader per LM Studio-style server, keeping every model a role in use needs loaded."""
-    servers: dict[str, list] = {}
-    for role in roles_in_use(config, args):
-        model = config.models[role]
-        if model.provider == "openai_compatible" and model.autoload and model.model:
-            servers.setdefault(server_root(model.base_url), []).append(model)
-    return [ModelLoader(root, [m.model for m in models], max(m.context_length for m in models),
-                        all(m.unload_other_models for m in models))
-            for root, models in servers.items()]
 
 
 def main() -> None:
@@ -59,44 +30,20 @@ def main() -> None:
     # reports a missing frame itself.
     logging.getLogger("dxcam").setLevel(logging.ERROR)
 
-    config = load_config(args.config)
-    if args.mock:
-        for model in config.models.values():
-            model.provider = "mock"
-    for role in roles_in_use(config, args):
-        model = config.models[role]
-        logging.info("model for %s (%s): %s @ %s", role, MODEL_ROLES[role], model.model or model.provider,
-                     model.base_url)
-
-    lore = Lore(Path(__file__).resolve().parents[1] / "lore")
-    dialogue = Dialogue(create_model(config.models["dialogue"]), config.history_turns, lore)
-    voice = None
-    if config.voice.enabled and not args.no_voice:
-        voice = VoiceInput(config.voice)
-    speech = None
-    if config.tts.enabled and not args.no_tts:
-        engine = create_engine(config.tts)
-        logging.info("NPC voices: %s", config.tts.engine)
-        speech = Speech(engine, Player(config.tts.output_device, config.tts.volume),
-                        in_game=config.tts.output == "game")
-    sight = None
-    if config.vision.enabled and not args.no_vision and not args.mock:
-        sight = Sight(FrameGrabber(), VisionModel(config.models["vision"], config.vision), config.vision.wait_seconds)
-    actions = None
-    if config.actions_enabled and not args.mock:
-        actions = Actions(ActionPicker(config.models["actions"]))
-    status = None
+    flags = Flags(mock=args.mock, no_voice=args.no_voice, no_tts=args.no_tts, no_vision=args.no_vision)
+    runtime = Runtime.build(load_config(args.config), flags)
+    config = runtime.config
     if config.web.enabled:
-        status = Status(config, args.config.resolve(), roles_in_use(config, args), voice, speech, log_buffer)
-        if start_web(status, config.web.host, config.web.port) and config.web.open_browser:
+        runtime.status = Status(config, args.config.resolve(), roles_in_use(config, flags), runtime.voice,
+                                runtime.speech, log_buffer)
+        if start_web(runtime.status, config.web.host, config.web.port) and config.web.open_browser:
             webbrowser.open(f"http://{config.web.host}:{config.web.port}")
     try:
-        asyncio.run(serve(config, dialogue, voice, speech, sight, actions, model_loaders(config, args), status))
+        asyncio.run(serve(runtime, args.config))
     except KeyboardInterrupt:
         pass
     finally:
-        if voice is not None:
-            voice.close()
+        runtime.close()
 
 
 if __name__ == "__main__":

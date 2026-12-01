@@ -1,0 +1,21 @@
+name: OpenRouter — дёшево
+about: DeepSeek V4.1 Flash и Qwen 3.8 Flash по очереди; действия — GLM 5.3 Flash. Центы за вечер игры.
+order: 1
+models:
+  default:
+    provider: openrouter
+    model: deepseek/deepseek-v4.1-flash
+    temperature: 0.8
+    max_tokens: 200
+    timeout_seconds: 30
+    reasoning_effort: none
+    rotation:
+      - model: qwen/qwen3.8-flash
+  actions:
+    model: z-ai/glm-5.3-flash
+    rotation:
+      - model: deepseek/deepseek-v4.1-flash
+  vision:
+    model: deepseek/deepseek-v4.1-flash
+    rotation:
+      - model: qwen/qwen3.8-flash

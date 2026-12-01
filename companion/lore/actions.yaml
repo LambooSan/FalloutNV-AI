@@ -1,0 +1,31 @@
+# Actions of your own, beyond the built-in ones (follow, trade, sell...). An NPC offers the ones whose
+# `who:` lists their editor ID; the actions model picks one when the conversation calls for it, and the
+# game carries it out in safe steps: {player} pays for the drinks, then the drinks are poured and drunk.
+#
+#   description:  for the actions model, in English: what it is and when to choose it. {player} = the player.
+#   who:          editor IDs of the NPCs who offer it (as in npcs/*.yaml).
+#   drinks:       editor ID of a drink (ALCH) -> its price in caps per glass; 0 = on the house.
+#                 The model picks one; the first is the default.
+#   everyone:     true = a round: everyone around who heard it drinks too (the player included), and
+#                 {player} pays for every glass. Otherwise only the player drinks.
+#   done:         what everyone present remembers afterwards: {player}, {drink}, {count} glasses, {amount} caps.
+#
+# Drinks of FalloutNV.esm: Beer, Whiskey, Scotch, Vodka, Wine, NukaCola, SSBottleFull (Sunset Sarsaparilla).
+
+pour_drink:
+  description: >-
+    Pour {player} a drink they just ordered, and they drink it right here. Use when they asked for a drink
+    and you are serving it now. They pay the price of the glass.
+  who: [GSTrudy]
+  drinks: {Beer: 5, Whiskey: 12, SSBottleFull: 4}
+  done: "{player} paid {amount} caps for a {drink} at the bar and drank it."
+
+buy_round:
+  description: >-
+    {player} buys a round for everyone here: you pour a glass for each person around, {player} included,
+    and everyone drinks to it. Only when {player} just offered to pay for everyone and you agreed; they pay
+    for every glass.
+  who: [GSTrudy]
+  drinks: {Beer: 5, Whiskey: 12}
+  everyone: true
+  done: "{player} bought a round of {drink} for everyone here ({count} glasses, {amount} caps), and you all drank to it."

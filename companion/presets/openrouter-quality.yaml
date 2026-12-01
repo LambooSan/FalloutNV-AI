@@ -1,0 +1,21 @@
+name: OpenRouter — качество
+about: Claude Sonnet 5.5 и GPT-6.1 Terra по очереди; действия — Claude Haiku 5.5, зрение — Gemini 3.8 Flash.
+order: 3
+models:
+  default:
+    provider: openrouter
+    model: anthropic/claude-sonnet-5.5
+    temperature: 0.8
+    max_tokens: 200
+    timeout_seconds: 40
+    reasoning_effort: none
+    rotation:
+      - model: openai/gpt-6.1-terra
+  actions:
+    model: anthropic/claude-haiku-5.5
+    rotation:
+      - model: openai/gpt-6-luna
+  vision:
+    model: google/gemini-3.8-flash
+    rotation:
+      - model: anthropic/claude-haiku-5.5

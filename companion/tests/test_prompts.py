@@ -16,3 +16,21 @@ def test_creature_without_location():
     assert "a creature" in prompt
     assert "the Mojave Wasteland" in prompt
     assert "the Courier" in prompt
+
+
+def test_prompt_tells_where_the_player_stands():
+    npc = {"name": "Труди", "kind": "npc", "factions": [
+        {"name": "Гудспрингс", "grudge": ["attacked"],
+         "reputation": {"name": "Гудспрингс", "fame": 4, "infamy": 30, "fame_level": 0, "infamy_level": 2}}]}
+    prompt = build_system_prompt(npc, {"name": "Курьер"}, "ru")
+    assert "Among Гудспрингс, Курьер is Hated (fame 4, infamy 30)" in prompt
+    assert "Курьер attacked one of your people" in prompt
+    assert "You can settle this" in prompt
+
+
+def test_a_fleeing_npc_is_told_to_stop_threatening():
+    npc = {"name": "Труди", "kind": "npc", "in_combat": True, "ai_procedure": 16, "health": 0.9}
+    prompt = build_system_prompt(npc, {"name": "Курьер"}, "ru")
+    assert "running from Курьер in panic" in prompt
+    hurt = {"name": "Труди", "kind": "npc", "in_combat": True, "ai_procedure": 13, "health": 0.15}
+    assert "badly wounded (15% of your health left)" in build_system_prompt(hurt, {"name": "Курьер"}, "ru")

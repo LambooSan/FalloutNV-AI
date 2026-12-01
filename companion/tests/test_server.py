@@ -5,6 +5,7 @@ import socket
 from fnvai.config import Config
 from fnvai.dialogue import Dialogue
 from fnvai.llm import MockModel
+from fnvai.runtime import Runtime
 from fnvai.server import serve
 
 
@@ -26,12 +27,13 @@ async def _connect(port: int):
 class FakeVoice:
     """Stands in for microphone + Whisper: always 'hears' the same phrase."""
 
-    def __init__(self, heard: str):
+    def __init__(self, heard: str, tone: str = ""):
         self.heard = heard
         self.ready = True
         self.error = None
         self.started = False
         self.language = None
+        self.tone = tone  # how loudly it was said: "loud", "quiet" or ""
 
     async def load(self):
         pass
@@ -47,7 +49,7 @@ class FakeVoice:
 async def _start(voice=None):
     config = Config()
     config.server.port = _free_port()
-    server = asyncio.create_task(serve(config, Dialogue(MockModel(), history_turns=4), voice))
+    server = asyncio.create_task(serve(Runtime(config, Dialogue(MockModel(), history_turns=4), voice)))
     reader, writer = await _connect(config.server.port)
 
     def send(message: dict) -> None:
@@ -70,8 +72,22 @@ async def test_push_to_talk_round_trip():
 
         assert await receive() == {"type": "player_said", "request_id": 3, "text": "Где взять воды?"}
         reply = await receive()
-        assert reply["type"] == "npc_say" and reply["text"] == "mock: I heard you say: Где взять воды?"
+        assert reply["type"] == "npc_say"
+        assert reply["text"] == "mock: I heard you say: (said in an ordinary voice) Где взять воды?"
         assert voice.started and voice.language == "ru"
+        writer.close()
+    finally:
+        server.cancel()
+
+
+async def test_a_shouted_line_reaches_the_npc_as_shouted_and_the_game_as_said():
+    server, writer, send, receive = await _start(FakeVoice("Где вода?!", tone="loud"))
+    try:
+        send({"type": "ptt_start", "request_id": 3, "npc": {"ref_id": 42, "name": "Санни Смайлс"}})
+        send({"type": "ptt_stop"})
+        await writer.drain()
+        assert (await receive())["text"] == "Где вода?!"  # the game's console shows the words only
+        assert (await receive())["text"] == "mock: I heard you say: (raising their voice) Где вода?!"
         writer.close()
     finally:
         server.cancel()
@@ -121,8 +137,8 @@ async def test_what_npcs_see_reaches_the_prompt():
     config = Config()
     config.server.port = _free_port()
     model = PromptRecorder()
-    server = asyncio.create_task(serve(config, Dialogue(model, history_turns=4), FakeVoice("Как я выгляжу?"),
-                                       None, FakeSight()))
+    server = asyncio.create_task(serve(Runtime(config, Dialogue(model, history_turns=4), FakeVoice("Как я выгляжу?"),
+                                               sight=FakeSight())))
     try:
         reader, writer = await _connect(config.server.port)
         player = {"name": "Курьер", "wearing": ["Комбинезон Убежища 21"], "weapon": "Винтовка", "weapon_out": True}
@@ -144,12 +160,37 @@ async def test_what_npcs_see_reaches_the_prompt():
         server.cancel()
 
 
+async def test_gear_handed_over_in_the_exchange_screen_is_remembered():
+    config = Config()
+    config.server.port = _free_port()
+    dialogue = Dialogue(PromptRecorder(), history_turns=4)
+    server = asyncio.create_task(serve(Runtime(config, dialogue)))
+    try:
+        reader, writer = await _connect(config.server.port)
+        sammy = {"ref_id": 0x10A0C2, "name": "Сэмми"}
+        for message in ({"type": "hello", "protocol": 1},
+                        {"type": "player_say", "request_id": 1, "text": "Держи броню, надевай.",
+                         "npc": sammy, "player": {"name": "Курьер"}},
+                        {"type": "exchange_done", "ref_id": 0x10A0C2, "opened": True,
+                         "given": [{"name": "Кожаная броня", "count": 1}, {"name": "10-мм пистолет", "count": 1}],
+                         "taken": [], "caps_change": 0}):
+            writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        await asyncio.wait_for(reader.readline(), timeout=5)  # npc_say
+        assert dialogue.recent_lines(sammy)[-1] == (
+            "[Курьер gave you Кожаная броня, 10-мм пистолет; any armour you put on, any weapon you hold.]")
+        writer.close()
+    finally:
+        server.cancel()
+
+
 async def test_barter_in_the_game_menu_is_remembered_by_the_merchant():
     config = Config()
     config.server.port = _free_port()
     model = PromptRecorder()
     dialogue = Dialogue(model, history_turns=4)
-    server = asyncio.create_task(serve(config, dialogue))
+    server = asyncio.create_task(serve(Runtime(config, dialogue)))
     try:
         reader, writer = await _connect(config.server.port)
         chet = {"ref_id": 0x104C79, "name": "Чет"}
@@ -170,7 +211,7 @@ async def test_barter_in_the_game_menu_is_remembered_by_the_merchant():
 async def test_player_say_round_trip():
     config = Config()
     config.server.port = _free_port()
-    server = asyncio.create_task(serve(config, Dialogue(MockModel(), history_turns=4)))
+    server = asyncio.create_task(serve(Runtime(config, Dialogue(MockModel(), history_turns=4))))
     try:
         reader, writer = await _connect(config.server.port)
 
@@ -188,3 +229,241 @@ async def test_player_say_round_trip():
         writer.close()
     finally:
         server.cancel()
+
+
+async def test_a_death_nearby_is_noticed_and_remembered():
+    config = Config()
+    config.server.port = _free_port()
+    model = PromptRecorder()
+    dialogue = Dialogue(model, history_turns=4)
+    server = asyncio.create_task(serve(Runtime(config, dialogue)))
+    try:
+        reader, writer = await _connect(config.server.port)
+        trudy = {"ref_id": 1, "name": "Труди", "kind": "npc", "distance": 100, "sees_player": True}
+        sunny = {"ref_id": 2, "name": "Санни", "kind": "npc", "distance": 150, "sees_player": True}
+        for message in ({"type": "hello", "protocol": 1},
+                        {"type": "player_say", "request_id": 1, "text": "Привет", "npc": trudy,
+                         "nearby": [trudy, sunny], "player": {"name": "Курьер"}},
+                        {"type": "player_say", "request_id": 2, "text": "Что тут было?", "npc": trudy,
+                         "nearby": [trudy], "bodies": [{"ref_id": 2, "name": "Санни", "kind": "npc"}],
+                         "player": {"name": "Курьер"}}):
+            writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        await asyncio.wait_for(reader.readline(), timeout=5)
+        await asyncio.wait_for(reader.readline(), timeout=5)
+        assert "[Санни was killed here.]" in dialogue.recent_lines(trudy)
+        assert "Lying dead nearby: Санни." in model.systems[-1]
+        writer.close()
+    finally:
+        server.cancel()
+
+
+def test_someone_counted_dead_who_gets_back_up_is_alive_again():
+    from fnvai.server import GameSession
+
+    dialogue = Dialogue(MockModel(), history_turns=8)
+    session = GameSession(Runtime(Config(), dialogue), writer=None)
+    kenny = {"ref_id": 1, "name": "Кенни", "kind": "npc"}
+    mother = {"ref_id": 2, "name": "Миссис Уизерс", "kind": "npc"}
+    session._notice_deaths({"npc": kenny, "nearby": [kenny, mother]})
+    assert session._notice_deaths({"npc": kenny, "nearby": [kenny],
+                                   "bodies": [{"ref_id": 2, "name": "Миссис Уизерс", "kind": "npc"}]}) \
+        == ["Миссис Уизерс"]
+    session._notice_deaths({"npc": kenny, "nearby": [kenny, mother]})
+    assert dialogue.recent_lines(kenny)[-1] == \
+        "[Миссис Уизерс is alive after all: they got back up and stand here.]"
+    assert not any("alive after all" in line for line in dialogue.recent_lines(mother))
+    assert 2 not in session._known_dead
+
+
+async def test_npc_speaks_up_on_look_around_and_stays_the_partner():
+    voice = FakeVoice("И тебе привет.")
+    server, writer, send, receive = await _start(voice)
+    try:
+        sunny = {"ref_id": 42, "name": "Санни Смайлс", "kind": "npc", "distance": 300, "sees_player": True}
+        send({"type": "look_around", "nearby": [sunny], "player": {"name": "Курьер", "weapon_out": True,
+                                                                     "weapon": "Varmint rifle"}})
+        await writer.drain()
+        greeting = await receive()
+        assert greeting["type"] == "npc_say" and greeting["ref_id"] == 42
+
+        # Nobody under the crosshair, Sunny out of sight: she just spoke, so she is the one who answers.
+        send({"type": "ptt_start", "request_id": 7, "npc": None,
+              "nearby": [{**sunny, "distance": 800, "sees_player": False}]})
+        send({"type": "ptt_stop"})
+        await writer.drain()
+        assert (await receive())["type"] == "player_said"
+        reply = await receive()
+        assert reply["type"] == "npc_say" and reply["ref_id"] == 42
+        writer.close()
+    finally:
+        server.cancel()
+
+
+def test_a_round_for_everyone_is_paid_per_glass_then_drunk_and_remembered():
+    from fnvai.actions import Choice
+    from fnvai.lore import CustomAction, Good
+    from fnvai.server import _custom_steps
+
+    beer = Good("Beer", {"mod": "falloutnv.esm", "id": 0x015197}, "Пиво", 5, 1)
+    round_ = CustomAction("buy_round", "Round.", (beer,), everyone=True, done="{player}: {count} x {drink}, {amount}")
+    trudy, settler = {"ref_id": 7, "name": "Труди"}, {"ref_id": 8, "name": "Житель"}
+    steps = _custom_steps(Choice("buy_round", beer, 1), round_, trudy, [trudy, settler], "Курьер")
+    assert [m for m, _ in steps] == [
+        {"action": "take_caps", "amount": 15},
+        {"action": "consume", "target": 0x14, "item": beer.key, "give": True, "idle": "drink"},
+        {"action": "consume", "target": 7, "item": beer.key, "give": True, "idle": "drink"},
+        {"action": "consume", "target": 8, "item": beer.key, "give": True, "idle": "drink"}]
+    assert [s.last for _, s in steps] == [False, False, False, True]
+    assert steps[-1][1].witnesses == (7, 8)
+
+
+async def test_lore_action_results_tell_everyone_once_and_a_failure_once():
+    from fnvai.actions import Choice
+    from fnvai.lore import CustomAction, Good
+    from fnvai.server import GameSession, _custom_steps
+
+    beer = Good("Beer", {"mod": "falloutnv.esm", "id": 0x015197}, "Пиво", 5, 1)
+    round_ = CustomAction("buy_round", "Round.", (beer,), everyone=True, done="{player} угостил всех: {count} x {drink}")
+    trudy, settler = {"ref_id": 7, "name": "Труди"}, {"ref_id": 8, "name": "Житель"}
+    dialogue = Dialogue(MockModel(), history_turns=4)
+    session = GameSession(Runtime(Config(), dialogue), writer=None)
+    session.notice = lambda *a, **k: asyncio.sleep(0)
+
+    session._pending_actions[7] = [s for _, s in _custom_steps(Choice("buy_round", beer, 1), round_, trudy,
+                                                              [trudy, settler], "Курьер")]
+    for _ in range(4):
+        await session._on_action_result({"ref_id": 7, "ok": True})
+    assert dialogue.recent_lines(settler) == ["[Курьер угостил всех: 3 x Пиво]"]
+
+    session._pending_actions[7] = [s for _, s in _custom_steps(Choice("buy_round", beer, 1), round_, trudy,
+                                                              [trudy, settler], "Курьер")]
+    await session._on_action_result({"ref_id": 7, "ok": False, "reason": "player_lacks_caps"})
+    for _ in range(3):
+        await session._on_action_result({"ref_id": 7, "ok": False, "reason": "skipped"})
+    assert dialogue.recent_lines(trudy)[-1] == "[The deal fell through: Курьер doesn't have 15 caps.]"
+    assert len(dialogue.recent_lines(trudy)) == 2 and len(dialogue.recent_lines(settler)) == 1
+
+
+def test_only_the_players_own_words_name_what_they_hand_over():
+    from fnvai.actions import carried_items
+    from fnvai.server import GameSession
+
+    dialogue = Dialogue(MockModel(), history_turns=8)
+    session = GameSession(Runtime(Config(), dialogue), writer=None)
+    sunny, player = {"ref_id": 5, "name": "Санни Смайлс"}, {"name": "LambooSan"}
+    dialogue.note(5, "LambooSan handed you ИРП x1; you have it now.")
+    for heard in (dialogue._heard(5, "Санни Смайлс", "LambooSan", "Ты просто мастер по части угощений!"),
+                  dialogue._heard(0x14, "LambooSan", "Санни Смайлс", "Да ладно, в чём проблема?"),
+                  dialogue._heard(5, "Санни Смайлс", "LambooSan", "У нас есть вкусная еда.")):
+        dialogue._remember(5, heard)
+    inventory = [{"key": {"mod": "FalloutNV.esm", "id": 1}, "name": "Замочный мастер", "count": 1, "kind": "aid"},
+                 {"key": {"mod": "FalloutNV.esm", "id": 2}, "name": "ИРП", "count": 3, "kind": "aid"}]
+    offered = session._offered(sunny, player["name"])
+    assert offered == "Да ладно, в чём проблема?"
+    assert carried_items(inventory, offered) == []  # no magazine for "мастер", no second MRE from the note
+
+
+def test_loudness_is_judged_against_the_players_usual_level():
+    import numpy as np
+
+    from fnvai.audio import SAMPLE_RATE
+    from fnvai.voice import Loudness, speech_level
+
+    def speech(amplitude, seconds=1.0):
+        t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
+        voiced = amplitude * np.sin(2 * np.pi * 200 * t)
+        pause = np.zeros(SAMPLE_RATE // 2)  # pauses don't make a line quieter
+        return np.concatenate([pause, voiced, pause, voiced]).astype(np.float32)
+
+    assert abs(speech_level(speech(0.1)) - speech_level(speech(0.1, 3))) < 0.5
+    assert abs(speech_level(speech(0.4)) - speech_level(speech(0.1)) - 12) < 0.5  # 4x louder: +12 dB
+
+    ears = Loudness(8)
+    assert [ears.judge(speech_level(speech(a))) for a in (0.1, 0.12, 0.09)] == ["", "", ""]  # learning
+    assert ears.judge(speech_level(speech(0.11))) == ""
+    assert ears.judge(speech_level(speech(0.4))) == "loud"
+    assert ears.judge(speech_level(speech(0.03))) == "quiet"
+    assert Loudness(0).judge(-10.0) == ""  # off
+
+
+def test_the_players_party_is_no_audience_for_gossip():
+    from fnvai.server import in_party, outside_party
+
+    boone = {"ref_id": 1, "name": "Бун"}
+    withers = {"ref_id": 2, "name": "Миссис Уизерс"}  # follows the player by our "follow" action
+    ede = {"ref_id": 3, "name": "ED-E", "teammate": True}
+    local = {"ref_id": 4, "name": "Наёмник"}
+    assert outside_party(boone, [boone, withers, ede], {2}) == []  # only the party heard: private
+    assert outside_party(boone, [boone, withers, local], {2}) == [local]
+    assert in_party(ede, set()) and in_party(withers, {2}) and not in_party(local, {2})
+
+
+async def test_a_loaded_save_brings_its_followers_back_to_the_companion():
+    from fnvai.actions import Actions
+
+    config = Config()
+    config.server.port = _free_port()
+    runtime = Runtime(config, Dialogue(PromptRecorder(), history_turns=4))
+    runtime.actions = Actions(picker=None)
+    runtime.actions.following.add(99)  # from before the load: gone
+    server = asyncio.create_task(serve(runtime))
+    try:
+        reader, writer = await _connect(config.server.port)
+        for message in ({"type": "hello", "protocol": 1},
+                        {"type": "game_loaded", "player": {"name": "Курьер"},
+                         "escorted": [{"ref_id": 7, "stay": False}, {"ref_id": 8, "stay": True}]}):
+            writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        assert runtime.actions.following == {7} and runtime.actions.staying == {8}
+        writer.close()
+    finally:
+        server.cancel()
+
+
+async def test_companions_remember_the_quest_progress_they_were_along_for():
+    config = Config()
+    config.server.port = _free_port()
+    config.initiative.enabled = False
+    runtime = Runtime(config, Dialogue(PromptRecorder(), history_turns=4))
+    server = asyncio.create_task(serve(runtime))
+    sunny = {"ref_id": 1, "name": "Санни", "teammate": True}
+    trudy = {"ref_id": 2, "name": "Труди"}
+    quest = {"key": {"mod": "FalloutNV.esm", "id": 0x10E196}}
+    try:
+        reader, writer = await _connect(config.server.port)
+        for message in (
+                {"type": "hello", "protocol": 1},
+                {"type": "game_loaded", "player": {"name": "Курьер", "game_hours": 10.0}},
+                # Taken on before Санни joined: the first report is where her knowledge starts.
+                {"type": "look_around", "player": {"name": "Курьер", "game_hours": 10.0}, "nearby": [sunny, trudy],
+                 "quests": [{**quest, "running": True, "done": [10], "objectives": [[10, 1]]}]},
+                {"type": "look_around", "player": {"name": "Курьер", "game_hours": 11.0}, "nearby": [sunny, trudy],
+                 "quests": [{**quest, "running": True, "done": [10], "objectives": [[10, 3], [20, 1]]}]}):
+            writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        memory = runtime.dialogue.memory
+        assert [(n.what, n.id, n.hours) for n in memory.quest_news(1)] == [("done", 10, 11.0), ("objective", 20, 11.0)]
+        assert memory.quest_news(2) == []  # Труди doesn't travel with the player
+        writer.close()
+    finally:
+        server.cancel()
+
+
+def test_an_item_handed_over_without_its_name_is_the_one_talked_of():
+    from types import SimpleNamespace
+    from fnvai.server import GameSession
+
+    lines = ["Курьер: Есть ИРП, мясо койота, вермишель.", "Санни: Давай тогда вермишель!",
+             "Курьер: Разделим порцию. Шутка.", "Санни: Ну и шуточки!", "Курьер: Как я могу её съесть? Забирай."]
+    session = SimpleNamespace(_dialogue=SimpleNamespace(recent_lines=lambda npc, n=8: lines))
+    session._offered = lambda npc, name: GameSession._offered(session, npc, name)
+    inventory = [{"key": {"mod": "falloutnv.esm", "id": 0x01519D}, "name": "Вермишель", "count": 2, "kind": "aid"},
+                 {"key": {"mod": "falloutnv.esm", "id": 1}, "name": "Мясо койота", "count": 1, "kind": "aid"}]
+    sunny = {"ref_id": 1, "name": "Санни"}
+    assert [g.name for g in GameSession._carried(session, inventory, sunny, "Курьер")] == ["Вермишель"]
+    lines[-1] = "Курьер: Как я могу её съесть?"  # not handed over: nothing to take
+    assert GameSession._carried(session, inventory, sunny, "Курьер") == []

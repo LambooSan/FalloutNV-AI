@@ -2,12 +2,15 @@
 
     xtts               XTTS-v2 inside the companion: clones every NPC's voice from the game (GPU, ~2 GB)
     xtts_server        the same model in a separate xtts-api-server (another PC, or to keep it out of this process)
+    qwen               Qwen3-TTS inside the companion (pip install faster-qwen3-tts): livelier cloned voices (GPU)
+    qwen_server        Qwen3-TTS in the QwenTTS Adapter (qwentts.cpp): livelier cloned voices, GGUF on CPU or GPU
     silero             Silero TTS: Russian with stress marks and ё placed for you; a few preset voices
     edge               Microsoft Edge read-aloud voices over the internet; free, no key
     openai_compatible  /v1/audio/speech: OpenAI, Kokoro-FastAPI, openedai-speech, LocalAI, ...
     elevenlabs         ElevenLabs: preset voices, or clones of the game's voices (paid plans)
 
-Cloning engines get a reference clip cut from the game's voice acting for the NPC's voice type.
+Cloning engines get a reference clip cut from the game's voice acting for the NPC's voice type
+(Qwen3-TTS: one short line and its words).
 Preset engines map voice types to their own voices: `voices:` in the engine's settings, either one
 name per voice type or a list per sex, from which each voice type gets a fixed pick.
 
@@ -189,6 +192,7 @@ class XttsServerEngine:
     """https://github.com/daswer123/xtts-api-server: `python -m xtts_api_server`. The reference clip goes
     as a file path, so the server must see this computer's disk (same PC, or a shared folder)."""
     clones = True
+    remote = True  # Speech keeps trying to reach it while it is down
 
     def __init__(self, base_url: str = "http://localhost:8020", timeout_seconds: float = 60):
         self._base_url = base_url.rstrip("/")
@@ -208,6 +212,282 @@ class XttsServerEngine:
         return decode(response.content)
 
 
+# --- Qwen3-TTS ---------------------------------------------------------------------------------
+
+class _HearsReferences:
+    """Qwen3-TTS clones from one short line plus its exact words, and does much worse with wrong words. The
+    words are heard once per voice type (by the companion's own Whisper when it has one loaded, else by a
+    small one of its own) and kept in a .txt next to the clip."""
+    clones = True
+    reference = "single"  # see VoiceLibrary.single
+    # Qwen3-TTS: the stressed vowel in capitals ("водЫ"), see stress.py. A combining acute ("воды́") it reads
+    # as an extra sound: "у́тро" came out "уйотра", "Гудспри́нгс" "Гуцприюнгс".
+    stress_mark = "upper"
+
+    def __init__(self, whisper_model: str = "small", whisper_device: str = "cpu"):
+        self._whisper = (whisper_model, whisper_device)
+        self._own_recognizer = None
+        self.transcriber = None  # the companion's speech recognizer, when voice input is on
+
+    def _recognizer(self):
+        if self.transcriber is not None and self.transcriber.ready:
+            return self.transcriber
+        if self._own_recognizer is None:
+            from .stt import SpeechRecognizer
+
+            model, device = self._whisper
+            self._own_recognizer = SpeechRecognizer(model, device, "int8_float16" if device == "cuda" else "int8")
+            self._own_recognizer.load()
+        return self._own_recognizer
+
+    def words(self, reference: Path) -> str:
+        """What is said in the reference clip: heard once, then kept in a .txt next to it."""
+        kept = reference.with_suffix(".txt")
+        if kept.exists():
+            return kept.read_text(encoding="utf-8").strip()
+        from .audio import to_16k
+
+        audio, rate = sf.read(reference, dtype="float32")
+        text = self._recognizer().transcribe(to_16k(audio, rate), None)
+        if not text:
+            raise RuntimeError(f"could not make out the words of {reference.name}; Qwen3-TTS needs them to clone")
+        kept.write_text(text, encoding="utf-8")
+        log.info("words of %s: %s", reference.name, text)
+        return text
+
+    def forget(self, reference: Path) -> None:
+        """The words of `reference` were corrected: clone it again next time."""
+
+
+QWEN_LANGUAGES = {"ru": "Russian", "en": "English", "de": "German", "fr": "French", "es": "Spanish",
+                  "it": "Italian", "pt": "Portuguese", "ja": "Japanese", "ko": "Korean", "zh": "Chinese"}
+
+
+QWEN_INSTALL = "qwen: install it with  .venv\\Scripts\\python -m pip install faster-qwen3-tts"
+
+
+class QwenEngine(_HearsReferences):
+    """Qwen3-TTS inside the companion. Two ways to run it:
+
+    faster  faster-qwen3-tts (MIT; `pip install faster-qwen3-tts`): the same model with every decoding step
+            replayed as a CUDA graph. Each step is hundreds of tiny GPU calls, so the plain package spends
+            most of its time launching them: about 5x slower, and slower than speech itself on a GPU the
+            game is also drawing on. CUDA only.
+    plain   the official package (`pip install qwen-tts`, Apache-2.0); works on the CPU too.
+
+    Needs a Base (cloning) model: Qwen/Qwen3-TTS-12Hz-1.7B-Base (best) or Qwen/Qwen3-TTS-12Hz-0.6B-Base
+    (lighter and faster), downloaded from Hugging Face on first start, or a local folder holding one. Each
+    voice type's clone prompt is built once from its reference line and kept for the session."""
+
+    # A reply is one generation, not one per sentence: each new generation finds the voice anew from the
+    # reference and can land on a different one, so an NPC changed voice mid-reply.
+    whole_reply = True
+
+    def __init__(self, model: str = "Qwen/Qwen3-TTS-12Hz-1.7B-Base", device: str = "cuda", dtype: str = "",
+                 attention: str = "", whisper_model: str = "small", whisper_device: str = "cpu",
+                 temperature: float | None = 0.7, top_p: float | None = None, max_new_tokens: int = 2048,
+                 backend: str = "auto"):
+        """`dtype`: "" picks bfloat16 on the GPU, float32 on the CPU. `attention`: "" lets transformers
+        choose (sdpa); flash_attention_2 saves VRAM if flash-attn is installed (hard to build on Windows).
+        `temperature`: sampling; the model's own 0.9 wanders off the voice more (None keeps it). `top_p`:
+        None keeps the model's default. `backend`: auto (faster when it is installed and the device is
+        cuda), faster or plain."""
+        super().__init__(whisper_model, whisper_device)
+        if backend not in ("auto", "faster", "plain"):
+            raise ValueError(f"tts.qwen.backend: auto, faster or plain, not {backend!r}")
+        self._model_name = model
+        self._device = device
+        self._dtype = dtype or ("bfloat16" if device.startswith("cuda") else "float32")
+        self._attention = attention
+        self._backend = backend
+        self._generation: dict = {"max_new_tokens": max_new_tokens}
+        if temperature is not None:
+            self._generation["temperature"] = temperature
+        if top_p is not None:
+            self._generation["top_p"] = top_p
+        self._model = None
+        self.faster = False  # which backend load() picked
+        self._languages: dict[str, str] = {}
+        self._prompts: dict[Path, object] = {}
+        self._lock = threading.Lock()  # one synthesis at a time: the model is not re-entrant
+
+    def _faster(self):
+        """faster-qwen3-tts's model class, if this backend should and can be used."""
+        if self._backend == "plain":
+            return None
+        if not self._device.startswith("cuda"):
+            if self._backend == "faster":
+                raise RuntimeError("tts.qwen.backend faster needs device: cuda")
+            return None
+        try:
+            from faster_qwen3_tts import FasterQwen3TTS
+        except ImportError:
+            if self._backend == "faster":
+                raise RuntimeError(QWEN_INSTALL) from None
+            return None
+        return FasterQwen3TTS
+
+    def load(self) -> None:
+        """Slow (seconds; minutes on the first run while the model downloads): call from a worker thread."""
+        try:
+            import torch
+        except ImportError:
+            raise RuntimeError(QWEN_INSTALL) from None
+        started = time.perf_counter()
+        try:
+            self._load(torch)
+        except AttributeError as error:  # the model's tokenizer subclasses transformers' Mimi, which changes
+            import transformers
+            raise RuntimeError(
+                f"{error}: Qwen3-TTS doesn't work with transformers {transformers.__version__}; install the tested "
+                "one:  .venv\\Scripts\\python -m pip install transformers==5.15.1 tokenizers==0.22.2") from error
+        log.info("Qwen3-TTS %s ready on %s in %.1fs (%s)", self._model_name, self._device,
+                 time.perf_counter() - started, "CUDA graphs" if self.faster else
+                 "plain qwen-tts: slow; pip install faster-qwen3-tts for ~5x" if self._device.startswith("cuda")
+                 else "plain qwen-tts")
+
+    def _load(self, torch) -> None:
+        faster = self._faster()
+        if faster is not None:
+            model = faster.from_pretrained(self._model_name, device=self._device, dtype=getattr(torch, self._dtype),
+                                           attn_implementation=self._attention or "sdpa")
+            model.warmup()  # captures the CUDA graphs now, not on the first NPC line
+            base = model.model
+        else:
+            try:
+                from qwen_tts import Qwen3TTSModel
+            except ImportError:
+                raise RuntimeError(QWEN_INSTALL) from None
+            options = {"device_map": self._device, "dtype": getattr(torch, self._dtype)}
+            if self._attention:
+                options["attn_implementation"] = self._attention
+            model = base = Qwen3TTSModel.from_pretrained(self._model_name, **options)
+        try:
+            self._languages = {str(name).lower(): str(name) for name in base.get_supported_languages() or ()}
+        except Exception:  # a package without the list: our own names are the model's
+            self._languages = {}
+        self._model, self.faster = model, faster is not None
+
+    @property
+    def ready(self) -> bool:
+        return self._model is not None
+
+    def language(self, code: str) -> str:
+        """The model's name for a language code: "ru" -> "Russian"; "Auto" for one it does not know."""
+        name = QWEN_LANGUAGES.get(code.lower(), "")
+        if self._languages:
+            return self._languages.get(name.lower()) or self._languages.get("auto", "Auto")
+        return name or "Auto"
+
+    def forget(self, reference: Path) -> None:
+        with self._lock:
+            self._prompts.pop(reference, None)
+
+    def _prompt(self, reference: Path):
+        # Building the clone prompt encodes the clip; each voice type does it once.
+        if reference not in self._prompts:
+            self._prompts[reference] = self._model.create_voice_clone_prompt(
+                ref_audio=str(reference.resolve()), ref_text=self.words(reference), x_vector_only_mode=False)
+        return self._prompts[reference]
+
+    @staticmethod
+    def _same_draw(voice: Voice) -> None:
+        """Each voice type always samples from the same random start: with a fresh one per line the
+        cloned voice drifts (older, younger, another accent) from one reply to the next."""
+        import torch
+        torch.manual_seed(zlib.crc32(voice.type.lower().encode()))
+
+    def synthesize(self, text: str, voice: Voice, language: str) -> np.ndarray:
+        """Blocking: call from a worker thread. Returns mono float32 at OUTPUT_RATE."""
+        with self._lock:
+            self._same_draw(voice)
+            if self.faster:
+                # It keeps each clip's prompt itself, keyed by the clip and its words: corrected words
+                # make a new one.
+                wavs, rate = self._model.generate_voice_clone(
+                    text=text.strip(), language=self.language(language), ref_audio=str(voice.reference.resolve()),
+                    ref_text=self.words(voice.reference), **self._generation)
+            else:
+                wavs, rate = self._model.generate_voice_clone(
+                    text=text.strip(), language=self.language(language),
+                    voice_clone_prompt=self._prompt(voice.reference), **self._generation)
+        wav = wavs[0]
+        wav = wav.float().cpu().numpy() if hasattr(wav, "cpu") else np.asarray(wav, dtype=np.float32)
+        return to_output(wav, rate)
+
+    @property
+    def streams(self) -> bool:
+        return self.faster
+
+    def stream(self, text: str, voice: Voice, language: str, stop: threading.Event | None = None):
+        """The whole reply in one generation, as it comes: about a second of speech per piece (faster
+        backend only). Blocking: iterate it on a worker thread. `stop` ends it early."""
+        with self._lock:
+            self._same_draw(voice)
+            pieces = self._model.generate_voice_clone_streaming(
+                text=text.strip(), language=self.language(language), ref_audio=str(voice.reference.resolve()),
+                ref_text=self.words(voice.reference), chunk_size=12, **self._generation)
+            for audio, rate, _ in pieces:
+                if stop is not None and stop.is_set():
+                    pieces.close()
+                    return
+                audio = audio.float().cpu().numpy() if hasattr(audio, "cpu") else np.asarray(audio, dtype=np.float32)
+                yield to_output(audio, rate)
+
+
+class QwenServerEngine(_HearsReferences):
+    """The QwenTTS Adapter for SkyrimNet (https://github.com/Holastor/Qwentts-SkyrimNet-Backend, MIT), which
+    runs Qwen3-TTS GGUF models with qwentts.cpp. Load its base (cloning) model there, not voicedesign.
+    Each voice type goes into the adapter's voice list as fnv_<voice type>; the adapter reads the clip by
+    path, so it must see this computer's disk."""
+    remote = True  # Speech keeps trying to reach it while it is down
+    whole_reply = True  # one generation per reply: per sentence, the voice drifted between them
+
+    def __init__(self, base_url: str = "http://127.0.0.1:7861", timeout_seconds: float = 120,
+                 whisper_model: str = "small", whisper_device: str = "cpu"):
+        super().__init__(whisper_model, whisper_device)
+        self._base_url = base_url.rstrip("/")
+        self._client = httpx.Client(timeout=timeout_seconds)
+        self._registered: set[str] = set()
+        self._lock = threading.Lock()
+        self.ready = False
+
+    def load(self) -> None:
+        response = self._client.get(self._base_url + "/settings/api/status")
+        response.raise_for_status()
+        self.ready = True
+        log.info("QwenTTS adapter ready at %s", self._base_url)
+
+    def forget(self, reference: Path) -> None:
+        with self._lock:
+            self._registered.discard(reference.stem)  # saved again, with the new words, on next use
+
+    def _register(self, voice: Voice) -> str:
+        key = voice.reference.stem  # fnv_<voice type>
+        with self._lock:
+            if key not in self._registered:
+                response = self._client.post(self._base_url + "/voices/api/save", json={
+                    "key": key, "ref_audio": str(voice.reference.resolve()), "ref_text": self.words(voice.reference),
+                    "db_type": "custom"})
+                response.raise_for_status()
+                self._registered.add(key)
+        return key
+
+    def synthesize(self, text: str, voice: Voice, language: str) -> np.ndarray:
+        for attempt in (1, 2):
+            key = self._register(voice)
+            response = self._client.post(self._base_url + "/tts_to_audio/",
+                                         json={"text": text.strip(), "speaker_wav": key, "language": language})
+            response.raise_for_status()
+            audio = decode(response.content)
+            if audio.size and float(np.abs(audio).max()) >= 1e-3:
+                return audio
+            # Silence is how the adapter reports a failure; a restarted adapter has forgotten our voices.
+            self.forget(voice.reference)
+        raise RuntimeError(f"the QwenTTS adapter returned silence for {key}; see its console "
+                           "(is the base model loaded, not voicedesign?)")
+
+
 # --- Silero ------------------------------------------------------------------------------------
 
 SILERO_MODELS = {
@@ -223,9 +503,12 @@ class SileroEngine:
     marks stress and ё itself, which XTTS gets wrong. Light: a ~100 MB model, runs on the CPU too."""
     clones = False
 
-    def __init__(self, device: str = "cpu", voices: dict | None = None, sample_rate: int = OUTPUT_RATE):
+    def __init__(self, device: str = "cpu", voices: dict | None = None, sample_rate: int = OUTPUT_RATE,
+                 models: dict | None = None):
+        """`models`: per language, a local .pt file or another URL instead of models.silero.ai."""
         self._device = device
         self._voices = voices or {}
+        self._sources = models or {}
         self._rate = sample_rate
         self._models: dict[str, object] = {}
         self._lock = threading.Lock()
@@ -237,16 +520,23 @@ class SileroEngine:
                 raise RuntimeError(f"silero: no model for language {language!r} (have: {', '.join(SILERO_MODELS)})")
             import torch
 
-            url = SILERO_MODELS[language][0]
-            path = CACHE_DIR / "silero" / url.rsplit("/", 1)[1]
+            url = self._sources.get(language) or SILERO_MODELS[language][0]
+            path = Path(url) if not url.startswith(("http://", "https://")) else CACHE_DIR / "silero" / url.rsplit("/", 1)[1]
+            if not path.exists() and not url.startswith(("http://", "https://")):
+                raise RuntimeError(f"silero: no model file {path}")
             if not path.exists():
                 log.info("downloading %s", url)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with httpx.stream("GET", url, follow_redirects=True, timeout=120) as response:
-                    response.raise_for_status()
-                    with open(path.with_suffix(".part"), "wb") as file:
-                        for chunk in response.iter_bytes():
-                            file.write(chunk)
+                try:
+                    with httpx.stream("GET", url, follow_redirects=True, timeout=120) as response:
+                        response.raise_for_status()
+                        with open(path.with_suffix(".part"), "wb") as file:
+                            for chunk in response.iter_bytes():
+                                file.write(chunk)
+                except httpx.HTTPError as error:
+                    raise RuntimeError(
+                        f"silero: could not download {url} ({error}). Download it in a browser and put it at "
+                        f"{path}, or set tts.silero.models.{language} to a local file or another URL") from None
                 path.with_suffix(".part").replace(path)
             model = torch.package.PackageImporter(str(path)).load_pickle("tts_models", "model")
             model.to(torch.device(self._device))
@@ -414,7 +704,7 @@ class ElevenLabsEngine:
         return np.frombuffer(response.content, dtype="<i2").astype(np.float32) / 32768
 
 
-ENGINES = ("xtts", "xtts_server", "silero", "edge", "openai_compatible", "elevenlabs")
+ENGINES = ("xtts", "xtts_server", "qwen", "qwen_server", "silero", "edge", "openai_compatible", "elevenlabs")
 
 
 def create_engine(config):
@@ -423,6 +713,10 @@ def create_engine(config):
         return XttsEngine(config.device, config.accept_coqui_license, config.temperature)
     if config.engine == "xtts_server":
         return XttsServerEngine(**config.xtts_server)
+    if config.engine == "qwen":
+        return QwenEngine(**{"device": config.device, **config.qwen})
+    if config.engine == "qwen_server":
+        return QwenServerEngine(**config.qwen_server)
     if config.engine == "silero":
         return SileroEngine(**{"device": config.device, **config.silero})
     if config.engine == "edge":

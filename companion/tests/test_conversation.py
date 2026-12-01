@@ -1,4 +1,4 @@
-from fnvai.conversation import ConversationConfig, build_scene, mentioned_in, mentions
+from fnvai.conversation import ConversationConfig, addressed_in, build_scene, mentioned_in, mentions
 
 CONFIG = ConversationConfig()
 
@@ -94,3 +94,50 @@ def test_npc_in_combat_answers_when_spoken_to_but_does_not_chime_in():
     fighting = actor(2, "Труди", 300, in_combat=True)
     scene = build_scene({"npc": sunny, "nearby": [sunny, fighting]}, "А Труди что думает?", CONFIG, talks)
     assert scene.mentioned == []
+
+
+def test_sleeping_bystander_does_not_overhear_but_wakes_when_spoken_to():
+    sleeper = actor(2, "Фрэнк Уизерс", 300, sleeping=True)
+    message = {"npc": actor(1, "Сэмми Уизерс", 100), "nearby": [actor(1, "Сэмми Уизерс", 100), sleeper]}
+    assert [a["ref_id"] for a in build_scene(message, "Привет", CONFIG, talks).audience] == [1]
+    message["npc"] = sleeper
+    assert build_scene(message, "Просыпайся", CONFIG, talks).target["ref_id"] == 2
+
+
+def test_a_shared_surname_does_not_name_the_whole_family():
+    sammy, kenny, mom = actor(1, "Сэмми Уизерс", 100), actor(2, "Кенни Уизерс", 150), actor(3, "Миссис Уизерс", 200)
+    message = {"npc": sammy, "nearby": [sammy, kenny, mom]}
+    scene = build_scene(message, "Я видел, где Кенни Уизерс.", CONFIG, talks)
+    assert [a["ref_id"] for a in scene.mentioned] == [2]
+
+
+def test_npc_lines_reach_whoever_they_call_by_name_or_as_family():
+    sammy, kenny, frank = actor(1, "Сэмми Уизерс", 100), actor(2, "Кенни Уизерс", 150), actor(3, "Фрэнк Уизерс", 200)
+    audience = [sammy, kenny, frank]
+    assert addressed_in("Кенни, замолчи!", audience, sammy) == [kenny]
+    assert addressed_in("Папа, скажи хоть что-нибудь!", audience, sammy, [(frank, "father")]) == [frank]
+    assert addressed_in("Папа, скажи хоть что-нибудь!", audience, sammy) == []  # no family in lore
+    assert addressed_in("Я, Сэмми, не боюсь.", audience, sammy) == []  # not to herself
+
+
+def test_the_one_called_last_answers():
+    trudy, sunny, local = actor(1, "Труди", 100), actor(2, "Санни Смайлс", 150), actor(3, "Ринго", 200)
+    audience = [trudy, sunny, local]
+    line = "Труди, ты права, в наших краях сейчас неспокойно. Береги себя, Санни!"
+    assert addressed_in(line, audience, local) == [sunny, trudy]
+    scene = build_scene({"npc": local, "nearby": [local, trudy, sunny]}, "Береги её, Санни, и ты, Ринго", CONFIG, talks)
+    assert scene.target is local and scene.mentioned == [sunny]
+    scene = build_scene({"npc": sunny, "nearby": [sunny, trudy, local]}, "Ринго, слышал? И ты, Труди", CONFIG, talks)
+    assert scene.target is local and scene.mentioned == [trudy]
+
+
+def test_a_town_or_faction_does_not_call_its_nameless_residents():
+    trudy = actor(1, "Труди", 100)
+    resident = actor(2, "Житель Гудспрингс", 200, generic=True)
+    king = actor(3, "Член банды Королей", 250, generic=True)
+    audience = [trudy, resident, king]
+    assert addressed_in("Возвращайся живым, это лучший подарок для всего Гудспрингс.", audience, trudy) == []
+    assert addressed_in("Короли нынче злые.", audience, trudy) == []
+    assert addressed_in("Эй, житель Гудспрингс, ты что скажешь?", audience, trudy) == [resident]
+    # Without the flag (no catalog) a name is still matched by any of its words, as before.
+    assert addressed_in("Для всего Гудспрингс.", [trudy, actor(2, "Житель Гудспрингс", 200)], trudy) != []

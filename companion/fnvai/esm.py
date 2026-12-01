@@ -142,6 +142,7 @@ class NpcRecord:
     cell_keys: list[str] = field(default_factory=list)                 # cells they are placed in
     # For placements outdoors (cells there rarely have names): the closest map marker, e.g. Goodsprings.
     near_marker_keys: list[str] = field(default_factory=list)
+    ref_keys: list[str] = field(default_factory=list)  # their placed references (ACHR): who a ref ID is
 
 
 _GROUP_WORLD_CHILDREN = 1
@@ -151,8 +152,8 @@ _GROUP_CELL_CHILDREN = 6
 def read_npcs(path: Path, encoding: str) -> list[NpcRecord]:
     """Every NPC_ in one master file, with the cells its references (ACHR) are placed in."""
     npcs: dict[str, NpcRecord] = {}
-    # (base NPC key, cell key, worldspace label or None, x, y)
-    placements: list[tuple[str, str, int | None, float, float]] = []
+    # (base NPC key, cell key, worldspace label or None, x, y, reference key)
+    placements: list[tuple[str, str, int | None, float, float, str]] = []
     markers: list[tuple[str, int, float, float]] = []  # (marker key, worldspace label, x, y)
     with open(path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
         _, size, _, _, _, _ = _RECORD_HEADER.unpack_from(data, 0)
@@ -193,7 +194,7 @@ def read_npcs(path: Path, encoding: str) -> list[NpcRecord]:
                         markers.append((key_of(form_id), world, x, y))
                 elif cell is not None and found.get(b"NAME"):
                     base = key_of(struct.unpack("<I", found[b"NAME"][:4])[0])
-                    placements.append((base, key_of(cell), world, x, y))
+                    placements.append((base, key_of(cell), world, x, y, key_of(form_id)))
                 continue
 
             record = NpcRecord(key_of(form_id), "", "", False)
@@ -219,10 +220,11 @@ def read_npcs(path: Path, encoding: str) -> list[NpcRecord]:
             if record.edid:
                 npcs[record.key] = record
 
-    for npc_key, cell_key, world, x, y in placements:
+    for npc_key, cell_key, world, x, y, ref_key in placements:
         npc = npcs.get(npc_key)
         if npc is None:
             continue
+        npc.ref_keys.append(ref_key)
         if cell_key not in npc.cell_keys:
             npc.cell_keys.append(cell_key)
         if world is not None:

@@ -4,6 +4,7 @@
 #include <xaudio2.h>
 #include <x3daudio.h>
 
+#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <fstream>
@@ -19,7 +20,35 @@ namespace fnvai::audio
 			std::vector<BYTE> pcm;  // 16-bit mono
 			WAVEFORMATEX format{};
 			float volume = 1.0f;
+			std::vector<float> mouth;  // per kMouthFrameMs: how open the mouth is, 0..1
 		};
+
+		constexpr UINT32 kMouthFrameMs = 20;
+
+		// Loudness per 20 ms, scaled so the clip's loud parts (not one shout) open the mouth fully;
+		// quiet bits under a noise floor keep it shut between words.
+		std::vector<float> MouthOf(const Clip& clip)
+		{
+			const auto* samples = reinterpret_cast<const std::int16_t*>(clip.pcm.data());
+			const size_t count = clip.pcm.size() / 2;
+			const size_t frame = (std::max<size_t>)(1, clip.format.nSamplesPerSec * kMouthFrameMs / 1000);
+			std::vector<float> rms;
+			for (size_t at = 0; at < count; at += frame)
+			{
+				double sum = 0;
+				const size_t end = (std::min)(count, at + frame);
+				for (size_t i = at; i < end; ++i)
+					sum += static_cast<double>(samples[i]) * samples[i];
+				rms.push_back(static_cast<float>(std::sqrt(sum / (end - at)) / 32768.0));
+			}
+			std::vector<float> sorted = rms;
+			std::sort(sorted.begin(), sorted.end());
+			const float loud = sorted.empty() ? 0.0f : sorted[sorted.size() * 9 / 10];  // 90th percentile
+			const float floor = loud * 0.15f;
+			for (float& value : rms)
+				value = loud > 0.001f ? (std::clamp)((value - floor) / (loud - floor), 0.0f, 1.0f) : 0.0f;
+			return rms;
+		}
 
 		IXAudio2* g_engine = nullptr;
 		IXAudio2MasteringVoice* g_master = nullptr;
@@ -169,6 +198,7 @@ namespace fnvai::audio
 		clip.volume = volume;
 		if (!ReadWav(wavPath, clip))
 			return false;
+		clip.mouth = MouthOf(clip);
 		g_queue.push_back(std::move(clip));
 		return true;
 	}
@@ -219,5 +249,17 @@ namespace fnvai::audio
 			Position3D(frame, speaker);
 		}
 		return started;
+	}
+
+	std::optional<Mouth> Speaking()
+	{
+		if (!g_voice || g_pausedNow || g_playing.mouth.empty())
+			return std::nullopt;
+		XAUDIO2_VOICE_STATE state{};
+		g_voice->GetState(&state);
+		const UINT64 frame = state.SamplesPlayed * 1000 / g_playing.format.nSamplesPerSec / kMouthFrameMs;
+		if (frame >= g_playing.mouth.size())
+			return std::nullopt;
+		return Mouth{g_playing.refId, g_playing.mouth[static_cast<size_t>(frame)]};
 	}
 }

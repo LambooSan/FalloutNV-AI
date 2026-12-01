@@ -1,0 +1,15 @@
+name: OpenAI
+about: Напрямую через API OpenAI (ключ OPENAI_API_KEY). Реплики — GPT-6.1 Terra, действия и зрение — GPT-6 Luna.
+order: 4
+models:
+  default:
+    provider: openai
+    model: gpt-6.1-terra
+    temperature: 0.8
+    max_tokens: 200
+    timeout_seconds: 30
+    reasoning_effort: none
+  actions:
+    model: gpt-6-luna
+  vision:
+    model: gpt-6-luna

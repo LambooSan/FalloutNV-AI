@@ -40,4 +40,14 @@ namespace fnvai::audio
 	// Call every frame. `emitterOf(refId, out)` returns false once the speaker is gone.
 	// Returns the clip that started playing this frame, if any.
 	std::optional<Started> Update(const Frame& frame, bool (*emitterOf)(std::uint32_t, Position&));
+
+	struct Mouth
+	{
+		std::uint32_t refId;
+		float open;  // 0 = closed .. 1 = as wide as this clip's loud parts
+	};
+
+	// Who is talking right now and how open their mouth should be, from the loudness of the
+	// clip at the point it is playing. Nothing while nobody talks (or the game is paused).
+	std::optional<Mouth> Speaking();
 }

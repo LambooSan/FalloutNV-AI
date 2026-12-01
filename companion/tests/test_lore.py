@@ -127,3 +127,33 @@ def test_bad_condition_is_ignored_not_fatal(tmp_path):
 def test_prompt_without_bio_forbids_inventing_names():
     prompt = build_system_prompt({"name": "Житель", "kind": "npc"}, None, "ru")
     assert "Do not invent names" in prompt
+
+
+def test_custom_actions_come_from_actions_yaml_with_the_drinks_this_install_has():
+    index = FormIndex({**INDEX._forms,
+                       form_key("FalloutNV.esm", 0x015197): FormInfo("ALCH", "Beer", "Пиво"),
+                       form_key("FalloutNV.esm", 0x032C75): FormInfo("ALCH", "Whiskey", "Виски")})
+    trudy = {"ref_id": 4, "kind": "npc", "base_key": {"mod": "FalloutNV.esm", "id": 0x104C6C}}
+    actions = {a.id: a for a in Lore(LORE_DIR, index).context_for(trudy).actions}
+    assert set(actions) == {"pour_drink", "buy_round"}
+    round_ = actions["buy_round"]
+    assert round_.everyone and [(d.edid, d.name, d.price) for d in round_.drinks] == [
+        ("Beer", "Пиво", 5), ("Whiskey", "Виски", 12)]
+    assert [d.edid for d in actions["pour_drink"].drinks] == ["Beer", "Whiskey"]  # no sarsaparilla here
+    assert Lore(LORE_DIR, index).context_for(SUNNY).actions == []
+
+
+def test_family_is_named_in_the_prompt_and_found_among_people_around():
+    index = FormIndex({
+        form_key("FalloutNV.esm", 0x1001): FormInfo("NPC_", "NVCCSammyWeathers", "Сэмми Уизерс"),
+        form_key("FalloutNV.esm", 0x1002): FormInfo("NPC_", "NVCCMrsWeathers", "Миссис Уизерс"),
+        form_key("FalloutNV.esm", 0x1003): FormInfo("NPC_", "1EFrankWeathers", "Фрэнк Уизерс"),
+        form_key("FalloutNV.esm", 0x1004): FormInfo("NPC_", "NVCCKennyWeathers", "Кенни Уизерс"),
+    })
+    lore = Lore(LORE_DIR, index)
+    sammy = {"ref_id": 1, "kind": "npc", "name": "Сэмми Уизерс", "base_key": {"mod": "FalloutNV.esm", "id": 0x1001}}
+    frank = {"ref_id": 3, "kind": "npc", "name": "Фрэнк Уизерс", "base_key": {"mod": "FalloutNV.esm", "id": 0x1003}}
+    stranger = {"ref_id": 9, "kind": "npc", "name": "Беженец", "base_key": {"mod": "FalloutNV.esm", "id": 0x104F02}}
+    assert lore.kin(sammy, [sammy, frank, stranger]) == [(frank, "father")]
+    system = build_system_prompt(sammy, {"name": "Курьер"}, "ru", lore.context_for(sammy))
+    assert "Фрэнк Уизерс is your father." in system and "Миссис Уизерс is your mother." in system

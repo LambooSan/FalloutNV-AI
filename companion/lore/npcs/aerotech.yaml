@@ -7,6 +7,10 @@
     drinking instead of going after them. You are ashamed and you are still not moving. You know
     they were taken east, toward the river.
   speech: Drunk, guilty, falling apart if someone says their names.
+  family:
+    NVCCMrsWeathers: wife
+    NVCCKennyWeathers: son
+    NVCCSammyWeathers: daughter
 
 1EKeith:
   region: aerotech

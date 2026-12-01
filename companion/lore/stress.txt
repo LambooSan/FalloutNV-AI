@@ -1,0 +1,22 @@
+# Stress for NPC voices (Russian): one word per line, "+" before the stressed vowel.
+# These win over RUAccent; add the words and names the voices keep getting wrong.
+# Each form of a word is its own line: "вод+ы" does not cover "в+оду".
+Мох+аве
+Гудспр+ингс
+Ф+рисайд
+Нью-В+егас
+з+елень
+з+елени
+з+еленью
+к+иснуть
+к+иснешь
+к+иснет
+к+иснем
+к+иснете
+к+иснут
+к+исни
+жар+а
+жар+ы
+жар+е
+жар+у
+жар+ой

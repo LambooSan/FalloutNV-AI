@@ -7,6 +7,7 @@ dependencies = [
     "openai>=1.40",
     "httpx>=0.27",  # LM Studio / Bionic model management API
     "pyyaml>=6.0",
+    "ruamel.yaml>=0.18",  # the panel edits lore entries keeping the files' comments and wrapping
     "numpy>=1.26",
     "sounddevice>=0.4",
     "faster-whisper>=1.1",
@@ -25,6 +26,12 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 edge = ["edge-tts>=6.1"]  # tts.engine: edge
+# tts.engine: qwen. CUDA graphs, ~5x faster than plain qwen-tts; brings qwen-tts-hf (the same qwen_tts package
+# without plain qwen-tts's transformers 4.57.3 pin): uninstall qwen-tts first.
+# Its tokenizer subclasses transformers' Mimi model, which transformers 5.20 and 5.21+ changed in ways it
+# doesn't survive (no rope_theta; read-only upsample); 5.15.1 is what faster-qwen3-tts is tested with.
+qwen = ["faster-qwen3-tts>=0.5.4", "transformers>=5.15.1,<5.16", "tokenizers>=0.22,<0.23"]
+stress = ["ruaccent>=1.6"]  # tts.stress_model: Russian stress on every word (stress.py); off by default
 
 [project.scripts]
 fnvai = "fnvai.__main__:main"

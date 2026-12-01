@@ -24,6 +24,7 @@ class ConversationConfig:
     talk_radius: int = 700       # nobody under the crosshair: talk to the closest NPC within this
     interjections: bool = True   # NPCs mentioned by name may join in
     keep_partner_seconds: int = 90  # nobody under the crosshair: keep talking to the last partner this long
+    npc_exchanges: int = 3       # lines NPCs may trade among themselves after answering the player
 
 
 @dataclass
@@ -54,14 +55,31 @@ def _word_matches(word: str, stem: str, exact: bool) -> bool:
     return word.startswith(stem) and word[len(stem):] in _ENDINGS
 
 
-def mentions(name: str, text: str, only_start: bool = False) -> bool:
+def mentions(name: str, text: str, only_start: bool = False, shared: frozenset[str] = frozenset(),
+             whole: bool = False) -> bool:
     """Whether `text` names this person (in any grammatical case).
-    only_start: the name must open the line, as when calling someone ("Труди, налей мне")."""
-    stems = _stems(name)
+    only_start: the name must open the line, as when calling someone ("Труди, налей мне").
+    shared: stems that several people around have in their names (a family's surname): those alone
+    don't single anyone out.
+    whole: every word of the name must be there, for a generic one ("Житель Гудспрингс": the town alone
+    is not him)."""
     words = _WORD.findall(text.lower())
     if only_start:
         words = words[:2]
-    return any(_word_matches(word, stem, exact) for stem, exact in stems for word in words)
+    return _last_mention(name, words, shared, whole) >= 0
+
+
+def _last_mention(name: str, words: list[str], shared: frozenset[str] = frozenset(), whole: bool = False) -> int:
+    """Index in `words` of the last word naming this person; -1 if they aren't named."""
+    stems = [(stem, exact) for stem, exact in _stems(name) if stem not in shared]
+    hits = [[i for i, word in enumerate(words) if _word_matches(word, stem, exact)] for stem, exact in stems]
+    if not stems or (whole and not all(hits)):
+        return -1
+    return max((i for found in hits for i in found), default=-1)
+
+
+def _named_at(actor: dict, words: list[str], shared: frozenset[str]) -> int:
+    return _last_mention(actor.get("name") or "", words, shared, whole=bool(actor.get("generic")))
 
 
 def _unique_names(actors: list[dict]) -> set[str]:
@@ -73,7 +91,40 @@ def _unique_names(actors: list[dict]) -> set[str]:
     return {name for name, count in counts.items() if name and count == 1}
 
 
+def _shared_stems(actors: list[dict]) -> frozenset[str]:
+    """Stems found in more than one name around: "Уизерс" in Сэмми Уизерс and Кенни Уизерс."""
+    seen: dict[str, set[str]] = {}
+    for actor in actors:
+        name = (actor.get("name") or "").strip()
+        for stem, _ in _stems(name):
+            seen.setdefault(stem, set()).add(name)
+    return frozenset(stem for stem, names in seen.items() if len(names) > 1)
+
+
+# What family members call each other, by the relation lore gives (`family:`). Words in any case
+# ("маму", "папе", "брата"): matched as stems like names are.
+KIN_WORDS: dict[str, tuple[str, ...]] = {
+    "mother": ("мам", "мама", "мать", "мамочк", "mom", "mother", "mum", "ma"),
+    "father": ("пап", "папа", "отец", "отц", "папочк", "dad", "father", "pa"),
+    "brother": ("брат", "братишк", "brother", "bro"),
+    "sister": ("сестр", "сестра", "сестрёнк", "сестренк", "sister", "sis"),
+    "son": ("сын", "сынок", "сынк", "son"),
+    "daughter": ("доч", "дочь", "дочк", "дочер", "daughter"),
+    "husband": ("муж", "husband"),
+    "wife": ("жена", "жен", "wife"),
+}
+
+
+def _kin_word(relation: str, word: str) -> bool:
+    for stem in KIN_WORDS.get(relation.lower(), ()):
+        if word == stem or (len(stem) >= 3 and word.startswith(stem) and len(word) - len(stem) <= 3):
+            return True
+    return False
+
+
 def hears(actor: dict, config: ConversationConfig) -> bool:
+    if actor.get("sleeping"):
+        return False  # asleep: only someone speaking to them directly wakes them
     distance = actor.get("distance", 1e9)
     return distance <= config.close_radius or (distance <= config.hearing_radius and actor.get("sees_player"))
 
@@ -87,10 +138,12 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
     nearby = [a for a in message.get("nearby") or [] if a.get("ref_id")]
     talkers = [a for a in nearby if can_talk(a)]
     named = _unique_names(nearby)
+    shared = _shared_stems(nearby)
 
     crosshair = message.get("npc") or {}
     target = crosshair if crosshair.get("ref_id") and can_talk(crosshair) else None
-    called = next((a for a in talkers if a.get("name") in named and mentions(a["name"], text, only_start=True)), None)
+    called = next((a for a in talkers if a.get("name") in named and mentions(
+        a["name"], text, only_start=True, shared=shared, whole=bool(a.get("generic")))), None)
     if called is not None:
         target = called
     if target is None and partner_ref is not None:
@@ -108,13 +161,39 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
         return Scene(None)
 
     audience = [target] + [a for a in talkers if a["ref_id"] != target["ref_id"] and hears(a, config)]
-    mentioned = [a for a in audience[1:] if a.get("name") in named and not a.get("in_combat")
-                 and mentions(a["name"], text)]
+    words = _WORD.findall(text.lower())
+    mentioned = _latest_first([(a, _named_at(a, words, shared)) for a in audience[1:]
+                               if a.get("name") in named and not a.get("in_combat")])
     return Scene(target, audience, mentioned)
+
+
+def _latest_first(found: list[tuple[dict, int]]) -> list[dict]:
+    """Those named (position >= 0), the one named last first: "Труди, ты права. Береги себя, Санни!" is
+    spoken to Санни in the end, so she is the one to answer."""
+    return [a for a, at in sorted((f for f in found if f[1] >= 0), key=lambda f: -f[1])]
 
 
 def mentioned_in(text: str, scene: Scene) -> list[dict]:
     """Bystanders named in `text` (e.g. the NPC's reply), excluding the target and anyone fighting."""
-    named = _unique_names(scene.audience)
-    return [a for a in scene.audience[1:] if a.get("name") in named and not a.get("in_combat")
-            and mentions(a["name"], text)]
+    return addressed_in(text, scene.audience, scene.target)
+
+
+def addressed_in(text: str, audience: list[dict], speaker: dict | None,
+                 kin: list[tuple[dict, str]] | None = None) -> list[dict]:
+    """Who in `audience` a line by `speaker` names or calls: by name, or by what the speaker calls
+    family (`kin`: (relative, "mother"), from lore) - "Мама, не надо" goes to their mother. The
+    speaker and anyone fighting are left out; whoever was called last comes first."""
+    me = (speaker or {}).get("ref_id")
+    named = _unique_names(audience)
+    shared = _shared_stems(audience)
+    words = _WORD.findall(text.lower())
+    found = [(a, _named_at(a, words, shared)) for a in audience
+             if a.get("ref_id") != me and a.get("name") in named and not a.get("in_combat")]
+    found = [(a, at) for a, at in found if at >= 0]
+    present = {a.get("ref_id") for a in audience}
+    for relative, relation in kin or []:
+        at = max((i for i, w in enumerate(words) if _kin_word(relation, w)), default=-1)
+        if (relative.get("ref_id") in present and relative.get("ref_id") != me
+                and all(relative is not a for a, _ in found) and not relative.get("in_combat") and at >= 0):
+            found.append((relative, at))
+    return _latest_first(found)

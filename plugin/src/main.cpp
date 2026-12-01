@@ -19,13 +19,20 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <unordered_map>
+#include <vector>
 
+// The last session's log is kept as FNVAI.previous.log: a problem is often noticed only after restarting
+// the game, which would otherwise wipe what happened. (Runs before gLog opens the file: same unit, above it.)
+static const bool g_previousLogKept = MoveFileExA("FNVAI.log", "FNVAI.previous.log", MOVEFILE_REPLACE_EXISTING);
 IDebugLog gLog("FNVAI.log");
 
 namespace
 {
+	void AdoptFollowers(const fnvai::json& actors);  // keeping followers following, below
+
 	constexpr UInt32 kPluginVersion = 1;
 	constexpr int kProtocolVersion = 1;
 
@@ -55,8 +62,13 @@ namespace
 	// who actually hears it. Game units: 1000 is about 14 m.
 	float g_scanRadius = 2000.0f;
 	constexpr UInt32 kMaxNearby = 12;
+	constexpr UInt32 kMaxInventory = 300;  // items of the player's sent with a line, for "here, take this"
 	Cmd_Eval g_isKeyPressed = nullptr;
 	constexpr UInt32 kKeyFlag_RawState = 1 << 1;  // physical state, even if a script disabled the key
+	std::string g_bystanderFile;  // see "One-on-one fights"
+	// How often the companion gets a look around while nobody talks, so an NPC can speak up first.
+	ULONGLONG g_lookAroundMs = 4000;  // 0 = NPCs never start a conversation
+	ULONGLONG g_lookedAroundAt = 0;
 
 	// Settings live next to the DLL in Data\NVSE\Plugins\FNVAI.ini.
 	void LoadSettings()
@@ -67,6 +79,7 @@ namespace
 		char dllPath[MAX_PATH];
 		GetModuleFileNameA(self, dllPath, MAX_PATH);
 		const std::string ini = std::filesystem::path(dllPath).replace_extension(".ini").string();
+		g_bystanderFile = (std::filesystem::path(dllPath).parent_path() / "FNVAI_bystanders.txt").string();
 
 		char host[64];
 		GetPrivateProfileStringA("Companion", "Host", g_host.c_str(), host, sizeof(host), ini.c_str());
@@ -76,6 +89,8 @@ namespace
 		g_pushToTalkKey = GetPrivateProfileIntA("Voice", "PushToTalkKey", g_pushToTalkKey, ini.c_str());
 		g_scanRadius = static_cast<float>(GetPrivateProfileIntA("Conversation", "ScanRadius",
 			static_cast<int>(g_scanRadius), ini.c_str()));
+		g_lookAroundMs = GetPrivateProfileIntA("Conversation", "LookAroundSeconds",
+			static_cast<int>(g_lookAroundMs / 1000), ini.c_str()) * 1000ULL;
 
 		_MESSAGE("settings: %s, companion at %s:%u, push-to-talk key %u",
 			ini.c_str(), g_host.c_str(), g_port, g_pushToTalkKey);
@@ -122,12 +137,16 @@ namespace
 
 		// The crosshair target may be null: the companion then picks someone nearby
 		// (by name if the player says one, otherwise whoever is closest and facing them).
+		fnvai::json nearby = fnvai::NearbyActors(g_scanRadius, kMaxNearby);
+		AdoptFollowers(nearby);
 		if (!g_bridge.Send({
 				{"type", "ptt_start"},
 				{"request_id", g_nextRequestId++},
 				{"npc", fnvai::DescribeActor(InterfaceManager::GetSingleton()->crosshairRef)},
-				{"nearby", fnvai::NearbyActors(g_scanRadius, kMaxNearby)},
+				{"nearby", std::move(nearby)},
+				{"bodies", fnvai::NearbyBodies(g_scanRadius, kMaxNearby)},
 				{"player", fnvai::DescribePlayer()},
+				{"inventory", fnvai::PlayerInventory(kMaxInventory)},
 				{"quests", fnvai::QuestStates()},
 				{"window", GameWindow()},
 			}))
@@ -146,12 +165,48 @@ namespace
 		return {dataDir.begin(), dataDir.end()};
 	}
 
+	// The game copies console lines and corner notifications into fixed buffers of about 512 bytes
+	// (a queued HUD message is char[0x204]); a longer line overruns them and crashes the game.
+	constexpr size_t kMaxGameText = 400;
+
+	// `text` (in the game's code page) cut into pieces of at most kMaxGameText bytes, at spaces where possible.
+	std::vector<std::string> GamePieces(const std::string& text)
+	{
+		std::vector<std::string> pieces;
+		size_t start = 0;
+		while (text.size() - start > kMaxGameText)
+		{
+			size_t cut = text.rfind(' ', start + kMaxGameText);
+			if (cut == std::string::npos || cut <= start)
+				cut = start + kMaxGameText;
+			pieces.push_back(text.substr(start, cut - start));
+			start = cut;
+			while (start < text.size() && text[start] == ' ')
+				++start;
+		}
+		if (start < text.size() || pieces.empty())
+			pieces.push_back(text.substr(start));
+		return pieces;
+	}
+
+	void PrintToConsole(const std::string& text)
+	{
+		for (const std::string& piece : GamePieces(text))
+			Console_Print("%s", piece.c_str());
+	}
+
+	void ShowNotification(const std::string& text, float seconds)
+	{
+		for (const std::string& piece : GamePieces(text))
+			QueueUIMessage(piece.c_str(), 0, nullptr, nullptr, seconds, false);
+	}
+
 	// Shows an NPC line in the corner notification area and in the console.
 	void ShowLine(const std::string& speakerUtf8, const std::string& textUtf8)
 	{
 		const std::string line = fnvai::FromUtf8(speakerUtf8 + ": " + textUtf8);
-		Console_Print("%s", line.c_str());
-		QueueUIMessage(line.c_str(), 0, nullptr, nullptr, 6.0f, false);
+		PrintToConsole(line);
+		ShowNotification(line, 6.0f);
 	}
 
 	// --- Barter watcher -----------------------------------------------------------------------
@@ -183,6 +238,124 @@ namespace
 		g_bridge.Send({{"type", "barter_done"}, {"ref_id", g_barterWith}, {"caps_change", change}});
 	}
 
+	// --- Exchange watcher ---------------------------------------------------------------------
+	// Our "share" action opens the NPC's pack in the game's container menu (as with a companion), and
+	// the player moves whatever they like. When it closes, what left the player's inventory went to the
+	// NPC: armour they got is put on and a weapon taken in hand. The companion hears what changed hands.
+	constexpr ULONGLONG kShareOpenWaitMs = 3000;  // the menu didn't come up by then: it won't
+	// OpenTeammateContainer from a plugin opens nothing for someone who isn't the player's teammate (from
+	// the console it does). Not open after this long: they're made a teammate for the exchange, and
+	// stop being one when it closes.
+	constexpr ULONGLONG kShareAsTeammateAfterMs = 1000;
+	constexpr UInt32 kTeammateFlag = 0x18D;  // Actor byte: the player's teammate (xNVSE GameObjects.h)
+	bool Run(const char* line, TESObjectREFR* subject);
+	UInt32 g_shareWith = 0;
+	ULONGLONG g_shareAskedAt = 0;
+	bool g_shareOpen = false;
+	bool g_shareTriedTeammate = false;
+	bool g_shareMadeTeammate = false;
+	std::vector<std::pair<TESForm*, int>> g_shareBefore;
+
+	bool IsTeammate(TESObjectREFR* actor)
+	{
+		return actor && *(reinterpret_cast<const UInt8*>(actor) + kTeammateFlag) != 0;
+	}
+
+	void EndShare()
+	{
+		if (g_shareMadeTeammate)
+		{
+			if (TESObjectREFR* npc = fnvai::LivingActor(g_shareWith))
+				Run("SetPlayerTeammate 0", npc);
+		}
+		g_shareWith = 0;
+		g_shareOpen = false;
+		g_shareTriedTeammate = false;
+		g_shareMadeTeammate = false;
+		g_shareBefore.clear();
+	}
+
+	int CountIn(const std::vector<std::pair<TESForm*, int>>& counts, TESForm* item)
+	{
+		for (const auto& [form, count] : counts)
+			if (form == item)
+				return count;
+		return 0;
+	}
+
+	fnvai::json ItemList(const std::vector<std::pair<TESForm*, int>>& items)
+	{
+		fnvai::json list = fnvai::json::array();
+		for (const auto& [item, count] : items)
+			list.push_back({{"name", fnvai::DisplayName(item)}, {"count", count}, {"key", fnvai::KeyOf(item)},
+				{"kind", item->typeID == kFormType_TESObjectARMO ? "armor"
+					: item->typeID == kFormType_TESObjectWEAP ? "weapon" : ""}});
+		return list;
+	}
+
+	void PollShare()
+	{
+		if (!g_shareWith)
+			return;
+		const bool open = InterfaceManager::IsMenuVisible(kMenuType_Container);
+		if (!g_shareOpen)
+		{
+			const ULONGLONG waited = GetTickCount64() - g_shareAskedAt;
+			if (open)
+				g_shareOpen = true;
+			else if (!g_shareTriedTeammate && waited > kShareAsTeammateAfterMs)
+			{
+				g_shareTriedTeammate = true;
+				TESObjectREFR* npc = fnvai::LivingActor(g_shareWith);
+				if (npc && !IsTeammate(npc))
+				{
+					_MESSAGE("exchange with %08X: not a teammate, opening their pack as one", g_shareWith);
+					g_shareMadeTeammate = Run("SetPlayerTeammate 1", npc);
+					Run("OpenTeammateContainer", npc);
+					g_shareAskedAt = GetTickCount64();
+				}
+			}
+			else if (waited > kShareOpenWaitMs)
+			{
+				_WARNING("exchange with %08X: the container menu did not open", g_shareWith);
+				g_bridge.Send({{"type", "exchange_done"}, {"ref_id", g_shareWith}, {"opened", false}});
+				EndShare();
+			}
+			return;
+		}
+		if (open)
+			return;
+		// Closed: see what moved.
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		TESObjectREFR* npc = fnvai::LivingActor(g_shareWith);
+		const auto after = fnvai::CarriedCounts(player);
+		std::vector<std::pair<TESForm*, int>> given, taken;
+		for (const auto& [item, count] : g_shareBefore)
+			if (int left = CountIn(after, item); left < count && item->refID != 0x0000000F)
+				given.emplace_back(item, count - left);
+		for (const auto& [item, count] : after)
+			if (int had = CountIn(g_shareBefore, item); count > had && item->refID != 0x0000000F)
+				taken.emplace_back(item, count - had);
+		if (npc)
+		{
+			for (const auto& [item, count] : given)
+			{
+				if (item->typeID == kFormType_TESObjectARMO || item->typeID == kFormType_TESObjectWEAP)
+				{
+					char line[64];
+					sprintf_s(line, "EquipItem %08X", item->refID);
+					Run(line, npc);
+				}
+			}
+		}
+		const int caps = fnvai::ItemCount(player, 0x0000000F) - CountIn(g_shareBefore, LookupFormByID(0x0000000F));
+		_MESSAGE("exchange with %08X closed: %zu kinds given, %zu taken, caps %+d", g_shareWith, given.size(),
+			taken.size(), caps);
+		g_bridge.Send({{"type", "exchange_done"}, {"ref_id", g_shareWith}, {"opened", true},
+			{"given", ItemList(given)}, {"taken", ItemList(taken)}, {"caps_change", caps}});
+		EndShare();
+	}
+
 	// --- NPC actions --------------------------------------------------------------------------
 	// The companion only names an action from this fixed list (plus a number); the script lines
 	// themselves live here, so a model can never run arbitrary console commands.
@@ -190,15 +363,188 @@ namespace
 	// DefaultSandboxCurrentLocation256NoSleepNoWander: stay within ~3.7 m of where they stand, sitting
 	// on a nearby chair or stool, leaning, idling; no wandering off, no sleeping.
 	constexpr const char* kStayHerePackage = "00129114";
+	// DefaultSleepAlways256, FalloutNV.esm: sleep in a bed within 256 units of where they are, any hour.
+	constexpr const char* kSleepPackage = "00124AD2";
+	constexpr UInt32 kSleepPackageId = 0x00124AD2;
+	constexpr const char* kDrinkIdle = "00003BEA";  // BeerDrinkingStanding, FalloutNV.esm
+	constexpr const char* kEatIdle = "00003BE3";    // EatIdles: the game picks one that fits (standing, sitting)
+	constexpr UInt32 kPlayerRef = 0x14;
 	constexpr UInt32 kCaps = 0x0000000F;
+
+	// --- Keeping followers following ----------------------------------------------------------
+	// AddScriptPackage is easily lost: after a fight, when the game re-evaluates their AI, when a quest
+	// script gives them its own package. They then wander off on their own business while the companion
+	// still counts them as following. So who was told to follow (or stay) is remembered with that package,
+	// checked every few seconds and given it back; the list is kept in the save (NVSE co-save), so each
+	// save knows its own followers.
+	constexpr ULONGLONG kFollowCheckMs = 3000;
+	constexpr UInt32 kFollowPlayerPackageId = 0x00119230;
+	constexpr UInt32 kStayHerePackageId = 0x00129114;
+	constexpr UInt32 kFollowersRecord = 'FOLW';
+	std::unordered_map<UInt32, UInt32> g_escorted;  // ref ID -> the package they should be running
+	std::unordered_map<UInt32, int> g_offPackage;   // checks in a row they ran something else
+	constexpr int kOffChecksBeforeFix = 2;          // a door or a word in passing takes a moment: not lost yet
+	ULONGLONG g_followCheckedAt = 0;
+	NVSESerializationInterface* g_serialization = nullptr;
+
+	void Escort(UInt32 refId, UInt32 package)
+	{
+		if (package)
+			g_escorted[refId] = package;
+		else
+			g_escorted.erase(refId);
+	}
+
+	void KeepFollowersFollowing()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (now - g_followCheckedAt < kFollowCheckMs || g_escorted.empty())
+			return;
+		g_followCheckedAt = now;
+		if (InterfaceManager::IsMenuVisible(kMenuType_Dialog))
+			return;  // talking through the game's dialogue runs a package of its own
+		for (auto it = g_escorted.begin(); it != g_escorted.end();)
+		{
+			TESForm* form = LookupFormByID(it->first);
+			if (!form || (form->typeID != kFormType_Character && form->typeID != kFormType_Creature))
+			{
+				++it;  // not in the game right now (another plugin's actor not loaded?): keep them listed
+				continue;
+			}
+			auto* actor = static_cast<Actor*>(form);
+			if (!fnvai::LivingActor(it->first))
+			{
+				// Down, not necessarily gone: an essential NPC knocked out gets back up still running our
+				// package, and dropping them here left them following with nobody knowing it.
+				++it;
+				continue;
+			}
+			if (!actor->parentCell || !actor->baseProcess || fnvai::InCombat(actor))
+			{
+				++it;  // left behind in another cell, or fighting: the game's business for now
+				continue;
+			}
+			TESPackage* running = actor->baseProcess->GetCurrentPackage();
+			if (running && running->refID == it->second)
+			{
+				g_offPackage.erase(it->first);
+				++it;
+				continue;
+			}
+			if (++g_offPackage[it->first] >= kOffChecksBeforeFix)
+			{
+				g_offPackage.erase(it->first);
+				char line[48];
+				sprintf_s(line, "AddScriptPackage %08X", it->second);
+				_MESSAGE("%08X dropped their %s package (running %08X now): given it back", it->first,
+					it->second == kFollowPlayerPackageId ? "follow" : it->second == kSleepPackageId ? "sleep" : "stay",
+					running ? running->refID : 0);
+				Run(line, actor);
+			}
+			++it;
+		}
+	}
+
+	// Someone seen running our follow package who isn't listed (a save from before the list was kept, a
+	// co-save that didn't come along, a mod that hired them): ours to keep following from now on, or the
+	// first package another mod hands them takes them away for good.
+	void AdoptFollowers(const fnvai::json& actors)
+	{
+		for (const fnvai::json& actor : actors)
+		{
+			if (!actor.is_object() || !actor.value("follows_player", false))
+				continue;
+			const UInt32 refId = actor.value("ref_id", 0u);
+			if (refId && !g_escorted.count(refId))
+			{
+				_MESSAGE("%08X follows the player without being listed: kept following from now on", refId);
+				Escort(refId, kFollowPlayerPackageId);
+			}
+		}
+	}
+
+	void SaveFollowers(void*)
+	{
+		g_serialization->OpenRecord(kFollowersRecord, 1);
+		for (const auto& [refId, package] : g_escorted)
+		{
+			g_serialization->WriteRecordData(&refId, sizeof(refId));
+			g_serialization->WriteRecordData(&package, sizeof(package));
+		}
+	}
+
+	void LoadFollowers(void*)
+	{
+		g_escorted.clear();
+		UInt32 type = 0, version = 0, length = 0;
+		while (g_serialization->GetNextRecordInfo(&type, &version, &length))
+		{
+			if (type != kFollowersRecord)
+				continue;
+			for (UInt32 read = 0; read + 8 <= length; read += 8)
+			{
+				UInt32 refId = 0, package = 0, resolved = 0;
+				g_serialization->ReadRecordData(&refId, sizeof(refId));
+				g_serialization->ReadRecordData(&package, sizeof(package));
+				if (g_serialization->ResolveRefID(refId, &resolved))  // load order may have changed
+					g_escorted[resolved] = package;
+			}
+		}
+		g_followCheckedAt = 0;
+	}
+
+	void NewGameNoFollowers(void*)
+	{
+		g_escorted.clear();
+	}
+
+	fnvai::json EscortedList()
+	{
+		fnvai::json list = fnvai::json::array();
+		for (const auto& [refId, package] : g_escorted)
+			list.push_back({{"ref_id", refId}, {"stay", package == kStayHerePackageId || package == kSleepPackageId},
+				{"sleep", package == kSleepPackageId}});
+		return list;
+	}
 	constexpr int kMaxCaps = 5000;      // per action: a model can't drain or flood the player's wallet
 	constexpr int kMaxItemCount = 20;   // per action
 
 	bool Run(const char* line, TESObjectREFR* subject)
 	{
-		const bool ok = g_console && g_console->RunScriptLine2(line, subject, true);
+		bool ok = g_console && g_console->RunScriptLine2(line, subject, true);
+		if (!ok && g_console && subject)
+		{
+			// Run on the reference it failed once for every line in a whole session (Look, PlayIdle,
+			// AddScriptPackage on Sunny alike): the console's own form, "00104E85.Look player", instead.
+			char explicitLine[160];
+			sprintf_s(explicitLine, "%08X.%s", subject->refID, line);
+			ok = g_console->RunScriptLine2(explicitLine, nullptr, true);
+			_MESSAGE("action line '%s' on %08X: FAILED; as '%s': %s", line, subject->refID, explicitLine,
+				ok ? "ok" : "FAILED");
+			return ok;
+		}
 		_MESSAGE("action line '%s' on %08X: %s", line, subject ? subject->refID : 0, ok ? "ok" : "FAILED");
 		return ok;
+	}
+
+	// Plays an idle animation. Vanilla PlayIdle checks the idle's own conditions (a bottle in hand, a
+	// chair...) and quietly does nothing when they fail; JIP LN's PlayIdleEx plays it outright. Without
+	// JIP the first attempt fails to compile, and PlayIdle is used from then on.
+	bool g_playIdleEx = true;
+
+	bool PlayIdle(TESObjectREFR* actor, const char* idleFormId)
+	{
+		char line[48];
+		if (g_playIdleEx)
+		{
+			sprintf_s(line, "PlayIdleEx %s", idleFormId);
+			if (Run(line, actor))
+				return true;
+			g_playIdleEx = false;
+			_MESSAGE("PlayIdleEx unavailable (JIP LN NVSE not installed?): idles may not play");
+		}
+		sprintf_s(line, "PlayIdle %s", idleFormId);
+		return Run(line, actor);
 	}
 
 	bool MoveCaps(TESObjectREFR* from, TESObjectREFR* to, int amount)
@@ -226,6 +572,90 @@ namespace
 		return Run(line, PlayerCharacter::GetSingleton());
 	}
 
+	// --- One-on-one fights ---------------------------------------------------------------------
+	// StartCombat makes everyone around whose Assistance says "help allies" join in, so one angry
+	// villager brings the whole town down on the player. For a fight the speaker picks, the others
+	// nearby (not the player's companions) get Assistance 0, and their own value back once it's over.
+	// The originals are also written to FNVAI_bystanders.txt, so a save made mid-fight is mended on load.
+	constexpr ULONGLONG kFightGraceMs = 5000;  // StartCombat takes a moment to show up in IsInCombat
+	constexpr ULONGLONG kFightCheckMs = 1000;
+
+	std::unordered_map<UInt32, int> g_bystanders;  // ref ID -> Assistance before the fight
+	std::vector<UInt32> g_duelists;                // NPCs fighting the player on their own
+	ULONGLONG g_duelStarted = 0;
+	ULONGLONG g_duelCheckedAt = 0;
+
+	void SaveBystanders()
+	{
+		std::ofstream file(g_bystanderFile, std::ios::trunc);
+		for (const auto& [refId, assistance] : g_bystanders)
+			file << std::hex << refId << ' ' << std::dec << assistance << '\n';
+	}
+
+	void LoadBystanders()
+	{
+		std::ifstream file(g_bystanderFile);
+		UInt32 refId = 0;
+		int assistance = 0;
+		while (file >> std::hex >> refId >> std::dec >> assistance)
+			g_bystanders.try_emplace(refId, assistance);
+	}
+
+	// Gives everyone their Assistance back. Actors not loaded right now keep their entry for next time.
+	void ReleaseBystanders()
+	{
+		for (auto it = g_bystanders.begin(); it != g_bystanders.end();)
+		{
+			TESForm* form = LookupFormByID(it->first);
+			if (!form || (form->typeID != kFormType_Character && form->typeID != kFormType_Creature))
+			{
+				++it;
+				continue;
+			}
+			char line[48];
+			sprintf_s(line, "SetAV Assistance %d", it->second);
+			Run(line, static_cast<TESObjectREFR*>(form));
+			it = g_bystanders.erase(it);
+		}
+		g_duelists.clear();
+		SaveBystanders();
+	}
+
+	bool StartDuel(TESObjectREFR* npc)
+	{
+		for (TESObjectREFR* actor : fnvai::ActorsAround(g_scanRadius))
+		{
+			if (actor == npc || fnvai::IsPlayerTeammate(actor) || fnvai::InCombat(actor))
+				continue;  // already fighting: an earlier duel, or a fight of their own
+			const int assistance = fnvai::ActorValue(actor, eActorVal_Assistance);
+			if (assistance <= 0 || !g_bystanders.try_emplace(actor->refID, assistance).second)
+				continue;
+			Run("SetAV Assistance 0", actor);
+		}
+		SaveBystanders();
+		if (std::find(g_duelists.begin(), g_duelists.end(), npc->refID) == g_duelists.end())
+			g_duelists.push_back(npc->refID);
+		g_duelStarted = GetTickCount64();
+		return Run("StartCombat player", npc);
+	}
+
+	// The fight is over once every duelist is dead, gone, or out of combat.
+	void UpdateDuels()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (g_duelists.empty() || now - g_duelStarted < kFightGraceMs || now - g_duelCheckedAt < kFightCheckMs)
+			return;
+		g_duelCheckedAt = now;
+		for (UInt32 refId : g_duelists)
+		{
+			TESObjectREFR* npc = fnvai::LivingActor(refId);
+			if (npc && fnvai::InCombat(npc))
+				return;
+		}
+		_MESSAGE("duel over: %u bystanders get their Assistance back", static_cast<UInt32>(g_bystanders.size()));
+		ReleaseBystanders();
+	}
+
 	// Every action the companion sent gets exactly one result, in order, so it can tell the NPC
 	// what actually happened.
 	bool ReportAction(const fnvai::json& message, bool ok, const char* reason = "")
@@ -238,6 +668,59 @@ namespace
 			{"reason", reason},
 		});
 		return ok;
+	}
+
+	// --- Waking sleepers ------------------------------------------------------------------------
+	// Spoken to in bed, an NPC gets up: the no-sleep sandbox package (the one "stay" uses) has them stand
+	// where they are. Some time after the last line they said, it is taken away and they go back to their
+	// own routine, bed included. Followers and those told to wait keep their own package.
+	constexpr ULONGLONG kAwakeMs = 120000;
+	std::unordered_map<UInt32, ULONGLONG> g_woken;  // ref ID -> when they last spoke
+	ULONGLONG g_wokenCheckedAt = 0;
+
+	void Wake(UInt32 refId)
+	{
+		TESObjectREFR* npc = fnvai::LivingActor(refId);
+		if (!npc)
+			return;
+		if (!g_woken.count(refId) && !g_escorted.count(refId))
+		{
+			Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
+			Run("EvaluatePackage", npc);
+			_MESSAGE("%08X woken up", refId);
+		}
+		g_woken[refId] = GetTickCount64();
+	}
+
+	void KeepAwake(UInt32 refId)
+	{
+		auto it = g_woken.find(refId);
+		if (it != g_woken.end())
+			it->second = GetTickCount64();
+	}
+
+	void LetSleepersSleep()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (g_woken.empty() || now - g_wokenCheckedAt < kFollowCheckMs)
+			return;
+		g_wokenCheckedAt = now;
+		for (auto it = g_woken.begin(); it != g_woken.end();)
+		{
+			if (now - it->second < kAwakeMs)
+			{
+				++it;
+				continue;
+			}
+			TESObjectREFR* npc = fnvai::LivingActor(it->first);
+			if (npc && !g_escorted.count(it->first))  // asked to follow or stay meanwhile: theirs now
+			{
+				Run("RemoveScriptPackage", npc);
+				Run("EvaluatePackage", npc);
+				_MESSAGE("%08X back to their routine", it->first);
+			}
+			it = g_woken.erase(it);
+		}
 	}
 
 	bool RunAction(const fnvai::json& message)
@@ -253,24 +736,46 @@ namespace
 		const int amount = (std::max)(0, (std::min)(message.value("amount", 0), kMaxCaps));
 		const int count = (std::max)(1, (std::min)(message.value("count", 1), kMaxItemCount));
 		TESForm* item = fnvai::FormByKey(message.value("item", fnvai::json()));
-		const bool needsItem = action == "sell" || action == "give_item";
+		const bool needsItem = action == "sell" || action == "give_item" || action == "take_item"
+			|| action == "return_item";
 		if (needsItem && !fnvai::IsInventoryItem(item))
 		{
 			_WARNING("action %s: item is not an inventory object", action.c_str());
 			return ReportAction(message, false, "no_such_item");
 		}
+		if (action == "consume" && (!item || item->typeID != kFormType_AlchemyItem))
+		{
+			_WARNING("action consume: item is not food or drink");
+			return ReportAction(message, false, "no_such_item");
+		}
 
 		if (action == "follow")
 		{
+			Escort(npc->refID, kFollowPlayerPackageId);
 			return ReportAction(message, Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc));
 		}
 		else if (action == "stay")
 		{
+			Escort(npc->refID, kStayHerePackageId);
 			Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
+			return ReportAction(message, Run("EvaluatePackage", npc));
+		}
+		else if (action == "rest_up")
+		{
+			// A night's sleep or a long rest: back to full health.
+			return ReportAction(message, Run("ResetHealth", npc));
+		}
+		else if (action == "sleep")
+		{
+			// Lies down in the nearest free bed and sleeps until told otherwise (follow, stay, stop); kept
+			// on it like a follower, or the next package their own AI picks gets them right back up.
+			Escort(npc->refID, kSleepPackageId);
+			Run((std::string("AddScriptPackage ") + kSleepPackage).c_str(), npc);
 			return ReportAction(message, Run("EvaluatePackage", npc));
 		}
 		else if (action == "stop")
 		{
+			Escort(npc->refID, 0);
 			Run("StopCombat", npc);
 			Run("RemoveScriptPackage", npc);
 			return ReportAction(message, Run("EvaluatePackage", npc));
@@ -285,12 +790,76 @@ namespace
 			for (TESObjectREFR* actor : fighting)
 				Run("StopCombat", actor);
 			Run("StopCombatAlarmOnActor", player);
+			// Attacking or killing a faction member flags the whole faction against the player, and its
+			// members pick the fight up again on sight. The truce settles that too. (SetPCEnemyofFaction
+			// is left alone: quest scripts use it for story hostility, e.g. the Legion.)
+			std::vector<TESFaction*> settled;
+			for (TESObjectREFR* actor : fighting)
+			{
+				for (TESFaction* faction : fnvai::FactionsOf(actor))
+				{
+					if (std::find(settled.begin(), settled.end(), faction) != settled.end())
+						continue;
+					settled.push_back(faction);
+					char line[64];
+					if (fnvai::PlayerAttacked(faction))
+					{
+						sprintf_s(line, "SetPCFactionAttack %08X 0", faction->refID);
+						Run(line, npc);
+					}
+					if (fnvai::PlayerMurdered(faction))
+					{
+						sprintf_s(line, "SetPCFactionMurder %08X 0", faction->refID);
+						Run(line, npc);
+					}
+				}
+			}
+			ReleaseBystanders();
 			_MESSAGE("make_peace: %u actors stood down", static_cast<UInt32>(fighting.size()));
 			return ReportAction(message, true);
 		}
 		else if (action == "attack")
 		{
-			return ReportAction(message, Run("StartCombat player", npc));
+			Escort(npc->refID, 0);  // turned on the player: no longer leads anywhere
+			return ReportAction(message, StartDuel(npc));
+		}
+		else if (action == "vouch" || action == "forgive" || action == "denounce")
+		{
+			// The NPC talks to their people: the player's fame or infamy with the NPC's reputation
+			// (Goodsprings, NCR, ...) changes by 2 on the game's 1..5 scale, a modest step.
+			TESReputation* reputation = fnvai::ReputationOf(npc);
+			if (!reputation)
+				return ReportAction(message, false, "no_reputation");
+			const char* change = action == "vouch" ? "AddReputation %08X 1 2"          // fame
+				: action == "forgive" ? "RemoveReputation %08X 0 2"                        // infamy
+				: "AddReputation %08X 0 2";                                                // infamy
+			char line[64];
+			sprintf_s(line, change, reputation->refID);
+			return ReportAction(message, Run(line, npc));
+		}
+		else if (action == "return_item")
+		{
+			// Back to the player: something they handed the NPC earlier. Only what the NPC really has.
+			const int back = (std::min)(count, fnvai::ItemCount(npc, item->refID));
+			if (back <= 0)
+				return ReportAction(message, false, "npc_lacks_return");
+			char line[64];
+			sprintf_s(line, "RemoveItem %08X %d", item->refID, back);
+			if (!Run(line, npc))
+				return ReportAction(message, false, "failed");
+			sprintf_s(line, "AddItem %08X %d", item->refID, back);
+			return ReportAction(message, Run(line, player));
+		}
+		else if (action == "share")
+		{
+			// The NPC opens their pack to the player: the player decides what to hand over (or take back).
+			g_shareBefore = fnvai::CarriedCounts(player);
+			g_shareWith = npc->refID;
+			g_shareAskedAt = GetTickCount64();
+			g_shareOpen = false;
+			g_shareTriedTeammate = false;
+			g_shareMadeTeammate = false;
+			return ReportAction(message, Run("OpenTeammateContainer", npc));
 		}
 		else if (action == "trade")
 		{
@@ -323,6 +892,83 @@ namespace
 		else if (action == "give_item")
 		{
 			return ReportAction(message, HandOver(npc, item, count));
+		}
+		else if (action == "take_item")
+		{
+			// The player hands the NPC something they carry: a gift, or what the NPC just paid for.
+			// Never a key or a quest item, and no more than the player has.
+			if (item->typeID == kFormType_TESKey || item->IsQuestItem())
+				return ReportAction(message, false, "no_such_item");
+			// Never what the player has on: only spare copies from the pack.
+			const int worn = fnvai::WornCount(player, item);
+			const int spare = fnvai::ItemCount(player, item->refID) - worn;
+			const int handed = (std::min)(count, spare);
+			if (handed <= 0)
+				return ReportAction(message, false, worn ? "player_wears_item" : "player_lacks_item");
+			char line[64];
+			sprintf_s(line, "RemoveItem %08X %d", item->refID, handed);
+			if (!Run(line, player))
+				return ReportAction(message, false, "failed");
+			if (worn && fnvai::WornCount(player, item) < worn)
+			{
+				// RemoveItem may take the worn copy first: put a spare one back on, silently.
+				sprintf_s(line, "EquipItem %08X 0 1", item->refID);
+				Run(line, player);
+			}
+			sprintf_s(line, "AddItem %08X %d", item->refID, handed);
+			if (!Run(line, npc))
+				return ReportAction(message, false, "failed");
+			// Armour handed over is put on and a weapon taken in hand, as people do with what they're
+			// given to protect themselves; left in the pack, the gift would change nothing.
+			if (item->typeID == kFormType_TESObjectARMO || item->typeID == kFormType_TESObjectWEAP)
+			{
+				sprintf_s(line, "EquipItem %08X", item->refID);
+				Run(line, npc);
+			}
+			return ReportAction(message, true);
+		}
+		else if (action == "consume")
+		{
+			// Someone here eats or drinks: the player, or an actor near them. With "give" it is poured
+			// for them first (a round for the saloon); otherwise it comes from what they carry (food the
+			// player just handed them). It is used up with its usual effects, and an NPC who stands or
+			// sits free also lifts the glass or takes a bite.
+			const UInt32 target = message.value("target", npc->refID);
+			TESObjectREFR* eater = target == kPlayerRef ? player : fnvai::LivingActor(target);
+			const std::vector<TESObjectREFR*> around = fnvai::ActorsAround(g_scanRadius);
+			if (!eater || (eater != player && eater != npc && std::find(around.begin(), around.end(), eater) == around.end()))
+				return ReportAction(message, false, "npc_gone");
+			char line[64];
+			if (message.value("from_npc", false))
+			{
+				// A companion patches someone up from their own pack (a stimpak, RadAway, water): the player,
+				// themselves, or another of the party, a dog included.
+				if (fnvai::ItemCount(npc, item->refID) < 1)
+					return ReportAction(message, false, "npc_lacks_item");
+				sprintf_s(line, "RemoveItem %08X 1", item->refID);
+				if (!Run(line, npc))
+					return ReportAction(message, false, "failed");
+				if (eater != player)
+				{
+					// Creatures don't eat from an inventory: the item's effects are cast on them instead.
+					sprintf_s(line, "CastImmediateOnSelf %08X", item->refID);
+					return ReportAction(message, Run(line, eater));
+				}
+				sprintf_s(line, "AddItem %08X 1 1", item->refID);  // silently: no "added" message
+				Run(line, eater);
+			}
+			else if (message.value("give", false))
+			{
+				sprintf_s(line, "AddItem %08X 1", item->refID);
+				Run(line, eater);
+			}
+			else if (fnvai::ItemCount(eater, item->refID) < 1)
+				return ReportAction(message, false, "npc_lacks_item");
+			sprintf_s(line, "EquipItem %08X", item->refID);  // eating or drinking it: it is used up
+			const bool ok = Run(line, eater);
+			if (ok && eater != player && fnvai::CanGesture(eater))
+				PlayIdle(eater, message.value("idle", "drink") == "eat" ? kEatIdle : kDrinkIdle);
+			return ReportAction(message, ok);
 		}
 		_WARNING("unknown action '%s'", action.c_str());
 		return ReportAction(message, false, "unknown_action");
@@ -362,13 +1008,57 @@ namespace
 	constexpr ULONGLONG kGestureEveryMs = 4500;
 	constexpr ULONGLONG kLingerMs = 400;  // keep looking a moment after the voice stops
 
+	// A gesture (PlayIdleEx plays it outright) on an NPC walking its package overrides the walk but not
+	// the motion: it slid off in a straight line, through walls, at the speed of a car. Gestures only
+	// for someone standing still: where they were a moment ago is checked before each one.
+	constexpr ULONGLONG kStillEveryMs = 250;
+	constexpr float kStillUnits = 4.0f;  // moved less than this in kStillEveryMs: standing
+
 	struct Speaking
 	{
 		ULONGLONG until = 0;
 		ULONGLONG nextGesture = 0;
 		bool gestures = false;
+		float x = 0, y = 0;     // where they were at `seenAt`
+		ULONGLONG seenAt = 0;
+		bool moving = true;     // until two looks show them standing
+		int mouth = 0;  // the jaw phoneme's intensity last set, 0..100
+		ULONGLONG nextMouth = 0;
 	};
 	std::unordered_map<UInt32, Speaking> g_speaking;
+
+	// The mouth follows the voice: our clips have no .lip files, so the game won't move it. The vanilla
+	// ModifyFaceGen (MFG) command opens the jaw (phoneme Aah) as wide as the clip is loud right then.
+	constexpr ULONGLONG kMouthEveryMs = 80;  // ~12 updates a second; each one compiles a console line
+	constexpr int kMouthStep = 10;           // only whole steps of intensity: fewer commands
+	constexpr int kMouthWidest = 80;         // fully open looks like a yawn
+	bool g_mouthWorks = true;
+
+	void SetMouth(TESObjectREFR* npc, Speaking& speaking, int intensity)
+	{
+		if (!g_mouthWorks || intensity == speaking.mouth)
+			return;
+		char line[48];
+		sprintf_s(line, "ModifyFaceGen Phoneme 0 %d", intensity);
+		// Not through Run(): that logs every line, and this runs many times a second.
+		if (!(g_console && g_console->RunScriptLine2(line, npc, true)))
+		{
+			g_mouthWorks = false;
+			_MESSAGE("ModifyFaceGen failed on %08X: mouths won't move with the voices", npc->refID);
+			return;
+		}
+		speaking.mouth = intensity;
+	}
+
+	void UpdateMouth(TESObjectREFR* npc, Speaking& speaking, ULONGLONG now)
+	{
+		if (now < speaking.nextMouth)
+			return;
+		speaking.nextMouth = now + kMouthEveryMs;
+		const auto mouth = fnvai::audio::Speaking();
+		const float open = mouth && mouth->refId == npc->refID ? mouth->open : 0.0f;
+		SetMouth(npc, speaking, static_cast<int>(open * kMouthWidest / kMouthStep + 0.5f) * kMouthStep);
+	}
 
 	void StartSpeaking(UInt32 refId, double seconds)
 	{
@@ -398,14 +1088,26 @@ namespace
 			if (!npc || now >= speaking.until)
 			{
 				if (npc)
+				{
+					SetMouth(npc, speaking, 0);  // shut it, or it stays as it was on the last word
 					Run("StopLook", npc);
+				}
 				it = g_speaking.erase(it);
 				continue;
 			}
-			if (speaking.gestures && now >= speaking.nextGesture)
+			UpdateMouth(npc, speaking, now);
+			if (now >= speaking.seenAt + kStillEveryMs)
+			{
+				const float dx = npc->posX - speaking.x, dy = npc->posY - speaking.y;
+				speaking.moving = speaking.seenAt == 0 || dx * dx + dy * dy > kStillUnits * kStillUnits;
+				speaking.x = npc->posX;
+				speaking.y = npc->posY;
+				speaking.seenAt = now;
+			}
+			if (speaking.gestures && now >= speaking.nextGesture && !speaking.moving && fnvai::CanGesture(npc))
 			{
 				const char* gesture = kTalkGestures[now % std::size(kTalkGestures)];
-				Run((std::string("PlayIdle ") + gesture).c_str(), npc);
+				PlayIdle(npc, gesture);
 				speaking.nextGesture = now + kGestureEveryMs;
 			}
 			++it;
@@ -427,6 +1129,33 @@ namespace
 				return true;
 		}
 		return false;
+	}
+
+	// Every few seconds while the player just walks around: who is near, so the companion can let one
+	// of them start a conversation (initiative.py). Not in menus, dialogue or while push-to-talk is held.
+	void LookAround()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (!g_lookAroundMs || now - g_lookedAroundAt < g_lookAroundMs)
+			return;
+		g_lookedAroundAt = now;
+		if (g_pushToTalkHeld || !GameHasFocus() || GamePaused() || ConsoleManager::GetSingleton()->IsConsoleOpen()
+			|| !PlayerCharacter::GetSingleton())
+			return;
+		for (UInt32 menu : {kMenuType_Dialog, kMenuType_Barter, kMenuType_Container})
+		{
+			if (InterfaceManager::IsMenuVisible(menu))
+				return;
+		}
+		fnvai::json nearby = fnvai::NearbyActors(g_scanRadius, kMaxNearby);
+		AdoptFollowers(nearby);
+		g_bridge.Send({
+			{"type", "look_around"},
+			{"nearby", std::move(nearby)},
+			{"bodies", fnvai::NearbyBodies(g_scanRadius, kMaxNearby)},
+			{"player", fnvai::DescribePlayer()},
+			{"quests", fnvai::QuestStates()},
+		});
 	}
 
 	float GameVoiceVolume()
@@ -481,14 +1210,18 @@ namespace
 			const std::string type = message.value("type", "");
 			if (type == "npc_say")
 			{
+				KeepAwake(message.value("ref_id", 0u));
 				ShowLine(message.value("speaker", "?"), message.value("text", ""));
+			}
+			else if (type == "npc_wake")
+			{
+				Wake(message.value("ref_id", 0u));
 			}
 			else if (type == "player_said")
 			{
 				// Console only: corner notifications play one at a time, and the
 				// NPC's answer should not wait behind the player's own words.
-				const std::string text = fnvai::FromUtf8("> " + message.value("text", ""));
-				Console_Print("%s", text.c_str());
+				PrintToConsole(fnvai::FromUtf8("> " + message.value("text", "")));
 			}
 			else if (type == "npc_actions")
 			{
@@ -513,13 +1246,11 @@ namespace
 			}
 			else if (type == "notice")
 			{
-				const std::string text = fnvai::FromUtf8(message.value("text", ""));
-				QueueUIMessage(text.c_str(), 0, nullptr, nullptr, 2.0f, false);
+				ShowNotification(fnvai::FromUtf8(message.value("text", "")), 2.0f);
 			}
 			else if (type == "error")
 			{
-				const std::string text = fnvai::FromUtf8("FNVAI: " + message.value("text", "unknown error"));
-				Console_Print("%s", text.c_str());
+				PrintToConsole(fnvai::FromUtf8("FNVAI: " + message.value("text", "unknown error")));
 				_WARNING("companion error: %s", message.value("text", "").c_str());
 			}
 		}
@@ -542,14 +1273,22 @@ namespace
 			g_bridge.Start(g_host, g_port);
 			break;
 		case NVSEMessagingInterface::kMessage_PostLoadGame:
-			g_bridge.Send({{"type", "game_loaded"}, {"player", fnvai::DescribePlayer()}});
+			ReleaseBystanders();  // a save from mid-fight still has them at Assistance 0
+			g_woken.clear();
+			// Who follows or waits in this save, so the companion knows as well as the game does.
+			g_bridge.Send({{"type", "game_loaded"}, {"player", fnvai::DescribePlayer()}, {"escorted", EscortedList()}});
 			break;
 		case NVSEMessagingInterface::kMessage_MainGameLoop:
 			PollPushToTalk();
 			ProcessIncoming();
 			UpdateAudio();
 			UpdateSpeaking();
+			UpdateDuels();
 			PollBarter();
+			PollShare();
+			KeepFollowersFollowing();
+			LetSleepersSleep();
+			LookAround();
 			break;
 		case NVSEMessagingInterface::kMessage_ExitGame:
 			g_bridge.Stop();
@@ -581,7 +1320,9 @@ bool Cmd_AISay_Execute(COMMAND_ARGS)
 		{"text", fnvai::ToUtf8(text)},
 		{"npc", fnvai::DescribeActor(target)},  // may be null: the companion picks someone nearby
 		{"nearby", fnvai::NearbyActors(g_scanRadius, kMaxNearby)},
+		{"bodies", fnvai::NearbyBodies(g_scanRadius, kMaxNearby)},
 		{"player", fnvai::DescribePlayer()},
+		{"inventory", fnvai::PlayerInventory(kMaxInventory)},
 		{"quests", fnvai::QuestStates()},
 		{"window", GameWindow()},
 	});
@@ -625,6 +1366,7 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	g_messaging->RegisterListener(g_pluginHandle, "NVSE", MessageHandler);
 
 	LoadSettings();
+	LoadBystanders();
 	g_audioReady = fnvai::audio::Init();
 	_MESSAGE("in-game voice playback: %s", g_audioReady ? "ready" : "unavailable (XAudio2 failed)");
 
@@ -638,8 +1380,18 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	g_isKeyPressed = evalOf("IsKeyPressed");
 	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"));
 	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"),
-		evalOf("GetSitting"));
+		evalOf("GetSitting"), evalOf("GetActorValue"), evalOf("GetPlayerTeammate"));
+	fnvai::SetFactionConditions(evalOf("GetReputation"), evalOf("GetReputationThreshold"),
+		evalOf("GetPCFactionAttack"), evalOf("GetPCFactionMurder"), evalOf("GetPCEnemyofFaction"));
+	fnvai::SetStateConditions(evalOf("GetCurrentAIProcedure"), evalOf("GetHealthPercentage"), evalOf("GetSleeping"));
 	g_console = static_cast<NVSEConsoleInterface*>(nvse->QueryInterface(kInterface_Console));
+	g_serialization = static_cast<NVSESerializationInterface*>(nvse->QueryInterface(kInterface_Serialization));
+	if (g_serialization)
+	{
+		g_serialization->SetSaveCallback(g_pluginHandle, SaveFollowers);
+		g_serialization->SetLoadCallback(g_pluginHandle, LoadFollowers);
+		g_serialization->SetNewGameCallback(g_pluginHandle, NewGameNoFollowers);
+	}
 
 	nvse->SetOpcodeBase(kOpcodeBase);
 	/*2000*/ nvse->RegisterCommand(&kCommandInfo_AISay);

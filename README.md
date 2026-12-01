@@ -15,7 +15,8 @@ They talk over `127.0.0.1:8765` using newline-delimited JSON.
 - **Replies in the game's language**, detected from the localization.
 - **Lore**: per-NPC bios, regional and world knowledge in `companion/lore/*.yaml`, keyed by ESM editor IDs; `{EditorID}` placeholders become the player's localized names. Facts can depend on quest stages (`if: VCG02.done(50)`).
 - **Scenes**: NPCs within earshot hear the conversation and remember it; calling someone by name ("Труди, ...") makes them answer; a bystander who gets mentioned may join in.
-- **Voices** by a choice of engines (`tts.engine`): XTTS-v2 cloning the game's own voice acting, here or in xtts-api-server (Coqui Public Model License: non-commercial; opt in with `tts.accept_coqui_license`); Silero (Russian stress); Microsoft Edge online voices; any OpenAI-style `/v1/audio/speech` server (OpenAI, Kokoro); ElevenLabs.
+- **NPCs speak first**: someone near who sees you may start a conversation: about a killing just now, a drawn gun, news about you, after a long time apart, or on first meeting (`initiative:` in config.yaml, `LookAroundSeconds` in FNVAI.ini). Answer with push-to-talk.
+- **Voices** by a choice of engines (`tts.engine`): XTTS-v2 cloning the game's own voice acting, here or in xtts-api-server (Coqui Public Model License: non-commercial; opt in with `tts.accept_coqui_license`); Qwen3-TTS, livelier clones from one game line and its words (heard by Whisper), inside the companion (`pip install faster-qwen3-tts`, CUDA graphs) or through the QwenTTS Adapter; Silero (Russian stress); Microsoft Edge online voices; any OpenAI-style `/v1/audio/speech` server (OpenAI, Kokoro); ElevenLabs.
 - **Vision**: the frame at push-to-talk is described by a vision model while the player speaks; exact equipment comes from the game.
 - **Actions**: follow, stop, attack, open trade, give or take caps, sell or give items listed in the NPC's `goods:`. The plugin only runs a fixed whitelist of game commands.
 
@@ -43,7 +44,7 @@ copy config.example.yaml config.yaml        # then set models.default: model, ba
 .venv\Scripts\python -m fnvai               # --mock / --no-voice / --no-tts / --no-vision to switch parts off
 ```
 
-While it runs, the settings panel is at http://127.0.0.1:8766: status and log, models by role, voice, conversation, and the lore library (edit, check, stubs from the game, apply without a restart). It answers on localhost only; saving settings rewrites `config.yaml` (the old one stays as `config.yaml.bak`, comments are not kept).
+While it runs, the settings panel is at http://127.0.0.1:8766: status and log, providers (address and key once, with a check button) and models by role with rotation slots that can be off or backups, voice, conversation, characters (each NPC's lore entry edited field by field with comments kept, rewritten or drafted by the `lore` model; their voice sample and a test line; their memories of you; what the game knows of them), and the lore library (edit, check, stubs from the game, apply without a restart). It answers on localhost only; saving settings rewrites `config.yaml` (the old one stays as `config.yaml.bak`, comments are not kept).
 
 Checks without the game (`companion\tools`): `fake_game.py` (plumbing), `llm_check.py` (dialogue quality), `tts_check.py` (NPC voices; `--engine` to compare engines), `action_check.py` (action choices). Unit tests: `.venv\Scripts\python -m pytest`.
 

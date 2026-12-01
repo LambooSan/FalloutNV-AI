@@ -14,40 +14,53 @@ web:
 language: auto
 
 # ===== Language models, by role =====
+# A preset from presets/ (built-in, updated with the companion) or presets/mine/ (your own, made in
+# the settings panel). While one is set, its models replace the `models:` section below.
+#   openrouter-cheap, openrouter-balanced, openrouter-quality, openai, local
+model_preset: ""
+
+# Where models live. Built in: openrouter, openai, anthropic, gemini, deepseek, groq, mistral, and local
+# (LM Studio / Bionic on this computer, http://localhost:11434/v1). Add servers of your own here, or
+# change a built-in's settings; roles below then name a provider instead of an address and a key.
+# API keys: type them in the settings panel (saved to keys.yaml, never into presets), or set the
+# environment variable named by api_key_env. A key saved in the panel wins.
+providers: {}
+#   lan:                             # e.g. Ollama on another computer
+#     name: Ollama LAN
+#     base_url: http://10.0.0.5:11434/v1
+#     api_key_env: ""                # "" = no key needed
+#   local:                           # LM Studio / Bionic settings of a model server
+#     autoload: true                 # load every model a role needs with this context at start, and reload it
+#     context_length: 8192           # when the server unloaded it (idle timeout) or loaded it with its own
+#     unload_other_models: true      # default (262k = slow); free GPU memory used by chat models no role needs
+
 # Every role uses `default` and overrides only what it sets, so one model can do everything (handy on
-# a single GPU) or each job can get its own model, server or settings.
+# a single GPU) or each job can get its own model, provider or settings.
 models:
   default:
-    # openai_compatible works with OpenRouter, OpenAI, Ollama, LM Studio, llama.cpp server, KoboldCpp...
-    # mock answers without any model, for testing the plumbing.
-    provider: openai_compatible
-
-    # Cloud example (OpenRouter):
-    base_url: https://openrouter.ai/api/v1
-    api_key_env: OPENROUTER_API_KEY   # name of the environment variable that holds the key
+    # A provider from above. mock answers without any model, for testing the plumbing.
+    provider: openrouter
     model: ""                          # e.g. the model id shown on openrouter.ai/models
-
-    # Local example (Ollama, LM Studio, Bionic):
-    # base_url: http://localhost:11434/v1
-    # api_key_env: ""
-    # model: ""                        # see: python tools/llm_check.py --base-url ... --list
-
+                                       # local: see python tools/llm_check.py --base-url ... --list
     temperature: 0.8
     max_tokens: 200
     timeout_seconds: 60
     # Thinking models (Gemma 4, Qwen 3, ...) otherwise burn seconds and the whole max_tokens on hidden
     # reasoning before the first word. "none" turns it off; leave empty if a server rejects the parameter.
     reasoning_effort: none
-    # LM Studio / Bionic only: load every model a role needs with this context at start, and reload it
-    # whenever the server unloaded it (idle timeout) or loaded it with its own default (262k = slow).
-    autoload: true
-    context_length: 8192
-    unload_other_models: true        # free GPU memory used by chat models no role needs
+    # More models taking turns with this one, request by request; when one fails (error, timeout,
+    # empty reply) the request goes to the next, then to the backups. Each slot sets only what differs.
+    # enabled: false keeps a slot without asking it; backup: true asks it only when the others failed.
+    # A role that sets its own model doesn't rotate through the default's.
+    # rotation:
+    #   - model: qwen/qwen3.8-flash
+    #   - {provider: openai, model: gpt-6-luna, backup: true}
 
   dialogue: {}                       # characters and their replies
   actions: {}                        # what NPCs do after speaking; a small fast model is enough,
                                      # e.g. {model: google/gemma-4-e4b}
-  lore: {}                           # world knowledge (bios for NPCs the lore files don't cover)
+  lore: {}                           # world knowledge: writes and rewrites NPC bios on the panel's
+                                     # Characters page (needs room: max_tokens is raised to 1500 there)
   vision: {}                         # looking at the game; must accept images
 
 # ===== Voice: hearing the player and speaking as NPCs =====
@@ -57,12 +70,17 @@ voice:
   stt_model: large-v3-turbo        # downloaded on first start (~1.6 GB)
   stt_device: cuda                 # cpu works too: then use stt_model small, stt_compute_type int8
   stt_compute_type: int8_float16
+  loud_db: 8                       # NPCs hear a line as shouted (or said under the breath) only when it is this
+                                   # much louder (quieter) than your usual level, learned from your own lines,
+                                   # so the microphone's gain doesn't matter. 0 = they never hear how loud
 
 tts:
   enabled: true
   # Who voices NPCs:
   #   xtts               XTTS-v2 here: clones each NPC's voice from the game's voice acting (GPU, ~2 GB VRAM)
   #   xtts_server        the same, in a separate xtts-api-server (another PC, or outside this process)
+  #   qwen               Qwen3-TTS here (pip install qwen-tts): livelier cloned voices than XTTS (GPU, ~6 GB VRAM for 1.7B)
+  #   qwen_server        the same model in the QwenTTS Adapter (qwentts.cpp, GGUF): load its base model there
   #   silero             Silero: Russian with correct stress and ё, a few preset voices, fine on the CPU
   #   edge               Microsoft Edge online voices: free, no key (pip install edge-tts)
   #   openai_compatible  /v1/audio/speech: OpenAI, Kokoro-FastAPI, openedai-speech, LocalAI...
@@ -79,9 +97,26 @@ tts:
 
   xtts_server:                     # github.com/daswer123/xtts-api-server; must see this PC's disk
     base_url: http://localhost:8020
+  qwen:                            # Qwen3-TTS (Apache-2.0); the model downloads from Hugging Face on first start
+    model: Qwen/Qwen3-TTS-12Hz-1.7B-Base   # or Qwen/Qwen3-TTS-12Hz-0.6B-Base (lighter), or a local folder; a Base model
+    device: cuda                   # cpu works, but slowly
+    backend: auto                  # auto: faster-qwen3-tts (CUDA graphs, ~5x faster) when installed, else qwen-tts;
+                                   # pip install faster-qwen3-tts. faster / plain to force one
+    # dtype: bfloat16              # default: bfloat16 on cuda, float32 on cpu
+    # attention: flash_attention_2 # less VRAM if flash-attn is installed; default lets transformers choose
+    temperature: 0.7               # sampling: lower keeps a voice steadier from reply to reply (model's own: 0.9)
+                                   # Each reply is one generation, so an NPC keeps one voice within it
+    whisper_model: small           # hears the words of each reference line once, if voice input is off
+    whisper_device: cpu            # (otherwise voice input's Whisper does it)
+  qwen_server:                     # QwenTTS Adapter (github.com/Holastor/Qwentts-SkyrimNet-Backend); must see this PC's disk
+    base_url: http://127.0.0.1:7861
+    timeout_seconds: 120
+    whisper_model: small           # hears the words of each reference line once, if voice input is off
+    whisper_device: cpu            # (otherwise voice input's Whisper does it)
   silero:                          # models.silero.ai, CC BY-NC-SA 4.0 (non-commercial); ~100 MB download
     voices:
       ru: {male: [aidar, eugene], female: [baya, kseniya, xenia]}
+    # models: {ru: D:/models/v4_ru.pt}   # if models.silero.ai is unreachable: a downloaded file or a mirror URL
   edge:
     vary: true                     # few voices per language: give each voice type its own pitch and pace
     # voices: {ru: {male: [ru-RU-DmitryNeural], female: [ru-RU-SvetlanaNeural, ru-RU-DariyaNeural]}}
@@ -118,6 +153,37 @@ conversation:
   talk_radius: 700                 # nobody under the crosshair: the closest NPC facing you answers
   interjections: true              # NPCs named in the conversation may join in
   keep_partner_seconds: 90         # nobody under the crosshair: the last NPC you talked to keeps answering
+  npc_exchanges: 3                 # after answering you, NPCs may trade this many lines among themselves
+
+# NPCs who speak to you first: about a killing just now, a drawn gun, news about you, after a long time
+# apart, or on first meeting. The plugin looks around every LookAroundSeconds (FNVAI.ini); the dialogue
+# model may still have them stay quiet. Answer with push-to-talk: they stay your partner for a while.
+initiative:
+  enabled: true
+  radius: 500                      # NPCs this close who see you may speak up
+  cooldown_seconds: 90             # between any two NPCs speaking up
+  npc_cooldown_minutes: 15         # the same NPC at most this often
+  quiet_seconds: 20                # not mid-conversation: this long after the last line
+  return_hours: 24                 # in-game hours apart before an acquaintance greets you back
+  strangers: false                 # true: NPCs without a lore bio greet you on first meeting too
+
+# Word gets around: threats, deals, crimes and favours reach people who weren't there.
+# Written by the actions model; times are in-game (waiting and sleeping spread word too).
+rumors:
+  enabled: true
+  spread_hours: 2                  # then members of the witnesses' factions and people in the same area know
+  private_spread_hours: 12         # a talk nobody else heard: nobody in the area knows; only the NPC's own
+                                   # faction, after this long, and as that NPC's story ("so Aurelius tells it")
+  forget_days: 7                   # old news after this
+  max_known: 4                     # newest rumours an NPC brings to a conversation
+  deed_kills: 3                    # a fight that left this many dead (killing is added up per place)...
+  deed_hours: 24                   # ...is known across the whole Mojave after this many game hours
 
 # How many past exchanges with each NPC are kept in the prompt.
 history_turns: 10
+
+# What NPCs remember beyond that, in cache/memory/<character>/.
+memory:
+  keep: true                       # remember across companion restarts; loading a save forgets what came after it
+  summarize: true                  # older lines become a sentence or two of gist (one dialogue model call)
+  max_gists: 10                    # per NPC; the oldest are forgotten
