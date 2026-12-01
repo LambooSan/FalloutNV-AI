@@ -1,5 +1,9 @@
-name: OpenRouter — качество
-about: Claude Sonnet 5.5 и GPT-6.1 Terra по очереди; действия — Claude Haiku 5.5, зрение — Gemini 3.8 Flash.
+name:
+  en: "OpenRouter — quality"
+  ru: "OpenRouter — качество"
+about:
+  en: "Claude Sonnet 5.5 and GPT-6.1 Terra taking turns; actions: Claude Haiku 5.5, vision: Gemini 3.8 Flash."
+  ru: "Claude Sonnet 5.5 и GPT-6.1 Terra по очереди; действия — Claude Haiku 5.5, зрение — Gemini 3.8 Flash."
 order: 3
 models:
   default:

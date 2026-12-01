@@ -16,6 +16,7 @@ from pathlib import Path
 from .actions import ActionPicker, Actions
 from .config import MODEL_ROLES, Config, TtsConfig
 from .dialogue import Dialogue
+from .i18n import t
 from .llm import create_model
 from .lore import Lore
 from .memory import Memories
@@ -207,7 +208,7 @@ class Runtime:
     async def keys_saved(self) -> str:
         """A key was typed in the panel: models take it from their next request."""
         self._models(self.config)
-        return "модели взяли новый ключ"
+        return t("models took the new key", "модели взяли новый ключ")
 
     async def apply(self, new: Config) -> str:
         """Puts a saved config to work; returns what happened, for the panel."""
@@ -218,32 +219,32 @@ class Runtime:
                 new.models, new.providers, new.actions_enabled, new.vision):
             self._models(new)
             _log_models(new, self.flags)
-            now.append("модели")
+            now.append(t("models", "модели"))
         if (old.history_turns, old.memory) != (new.history_turns, new.memory):
             self.dialogue.memory.reconfigure(new.history_turns * 3, new.memory)
-            now.append("память")
+            now.append(t("memory", "память"))
         if (old.rumors, old.actions_enabled) != (new.rumors, new.actions_enabled):
             if self.dialogue.rumors is not None and new.rumors.enabled and new.actions_enabled:
                 self.dialogue.rumors.config = new.rumors
             else:
                 self.dialogue.rumors = self._rumors(new)
-            now.append("слухи")
+            now.append(t("rumours", "слухи"))
         if (old.conversation, old.initiative, old.language) != (new.conversation, new.initiative, new.language):
-            now.append("разговор")
+            now.append(t("conversation", "разговор"))
 
         if old.voice != new.voice and replace(old.voice, loud_db=new.voice.loud_db) == new.voice \
                 and self.voice is not None:
             self.voice.loudness.threshold_db = new.voice.loud_db  # Whisper stays loaded
-            now.append("порог крика")
+            now.append(t("shout threshold", "порог крика"))
         elif old.voice != new.voice:
             if self.voice is not None:
                 self.voice.close()
             self.voice = self._voice(new)
             if self.voice is not None:
                 self._background(self.voice.load())
-                loading.append("распознавание речи")
+                loading.append(t("speech recognition", "распознавание речи"))
             else:
-                now.append("голос игрока выключен")
+                now.append(t("voice input off", "голос игрока выключен"))
         if old.tts != new.tts:
             if self.speech is not None:
                 self.speech.interrupt()
@@ -261,17 +262,17 @@ class Runtime:
                     # The engine is the one already loaded, or loading: no second copy of the model.
                     self.speech.error = previous.error
                     self._background(self.speech.take_over(previous))
-                    now.append("вывод голоса")
+                    now.append(t("voice output", "вывод голоса"))
                 else:
                     self._background(self.speech.load())
-                    loading.append("озвучка")
+                    loading.append(t("NPC voices", "озвучка"))
                 if self._game is not None:
                     self.speech.attach_game(self._game[0], CACHE_DIR, self._game[1], self._game[2])
             else:
-                now.append("озвучка выключена")
+                now.append(t("NPC voices off", "озвучка выключена"))
 
         if (old.server, old.web) != (new.server, new.web):
-            restart.append("порты игры и панели")
+            restart.append(t("game and panel ports", "порты игры и панели"))
 
         self._lend_recognizer()
         self.config = new
@@ -283,11 +284,11 @@ class Runtime:
 
         parts = []
         if now:
-            parts.append("применено: " + ", ".join(now))
+            parts.append(t("applied: ", "применено: ") + ", ".join(now))
         if loading:
-            parts.append("загружается: " + ", ".join(loading))
+            parts.append(t("loading: ", "загружается: ") + ", ".join(loading))
         if restart:
-            parts.append("после перезапуска: " + ", ".join(restart))
-        summary = "; ".join(parts) or "ничего не изменилось"
+            parts.append(t("after a restart: ", "после перезапуска: ") + ", ".join(restart))
+        summary = "; ".join(parts) or t("nothing changed", "ничего не изменилось")
         log.info("config.yaml saved: %s", summary)
         return summary

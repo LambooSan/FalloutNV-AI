@@ -86,7 +86,7 @@ def test_a_new_entry_goes_under_what_the_game_knows(lore):
     assert written.startswith("# yaml-language-server")
     assert "# Новичок — мужчина, человек\nGSNewcomer:\n  region: goodsprings\n  bio: You are new here.\n" in written
     assert "    - {item: Stimpak, price: 50, max: 2}" in written
-    with pytest.raises(ValueError, match="уже есть"):
+    with pytest.raises(ValueError, match="already in this file"):
         Entries._append(written, "gsnewcomer", {}, [])
 
 
@@ -95,12 +95,12 @@ def test_wrong_entries_are_refused_with_every_problem_named(lore):
     with pytest.raises(ValueError) as refused:
         entries.save("GSChet", {"region": "mars", "bio": [{"text": "x", "if": "VMS16.whenever"}, {"text": "", "if": "VMS16.running"}],
                                 "goods": [{"item": "Caps", "price": -1, "max": 1}], "mood": "sad"})
-    for problem in ("mars", "VMS16.whenever", "условие без текста", "цена от 0", "mood"):
+    for problem in ("mars", "VMS16.whenever", "a condition without text", "price from 0", "mood"):
         assert problem in str(refused.value)
     assert text(lore) == LIBRARY
     with pytest.raises(ValueError, match="EditorID"):
         entries.save("Not an id", {})
-    with pytest.raises(ValueError, match="файл"):
+    with pytest.raises(ValueError, match="file"):
         entries.save("GSNobody", {}, "../world.yaml")
 
 
@@ -128,9 +128,9 @@ def test_the_entry_text_comes_with_its_comments(lore):
 def test_the_lore_model_answer_is_read_and_checked():
     reply = 'Sure!\n```json\n{"bio": ["You are kind.", {"text": "Later.", "if": "VMS16.completed"}], "speech": "Soft."}\n```'
     assert parse_reply(reply) == {"bio": ["You are kind.", {"text": "Later.", "if": "VMS16.completed"}], "speech": "Soft."}
-    with pytest.raises(ValueError, match="не JSON"):
+    with pytest.raises(ValueError, match="not answer with JSON"):
         parse_reply("I can't do that.")
-    with pytest.raises(ValueError, match="условие"):
+    with pytest.raises(ValueError, match="condition"):
         parse_reply('{"bio": [{"text": "x", "if": "sometimes"}]}')
 
 

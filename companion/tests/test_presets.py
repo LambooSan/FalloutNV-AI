@@ -13,6 +13,23 @@ def test_every_built_in_preset_loads():
         presets.validate(preset["models"])
 
 
+def test_built_in_presets_speak_the_panels_language(monkeypatch):
+    monkeypatch.setattr(presets.i18n, "_current", "en")
+    cheap = presets.load("openrouter-cheap")
+    assert cheap["name"] == "OpenRouter — cheap" and "taking turns" in cheap["about"]
+    presets.i18n.use("ru")
+    cheap = presets.load("openrouter-cheap")
+    assert cheap["name"] == "OpenRouter — дёшево" and "по очереди" in cheap["about"]
+
+
+def test_a_shared_preset_named_in_two_languages_imports_in_the_panels_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(presets.i18n, "_current", "ru")
+    preset_id = presets.import_text("name: {en: Mine, ru: Мой}\nabout: plain text\n"
+                                    "models: {default: {provider: openrouter, model: x}}\n", root=tmp_path)
+    mine = presets.load(preset_id, tmp_path)
+    assert mine["name"] == "Мой" and mine["about"] == "plain text"
+
+
 def test_config_takes_the_models_of_its_preset(tmp_path, monkeypatch):
     monkeypatch.setattr(presets, "PRESETS_DIR", tmp_path / "presets")
     presets.save("Mine", "", {"default": {"base_url": "https://openrouter.ai/api/v1", "model": "a",

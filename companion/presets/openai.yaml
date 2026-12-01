@@ -1,5 +1,9 @@
-name: OpenAI
-about: Напрямую через API OpenAI (ключ OPENAI_API_KEY). Реплики — GPT-6.1 Terra, действия и зрение — GPT-6 Luna.
+name:
+  en: "OpenAI"
+  ru: "OpenAI"
+about:
+  en: "Straight through the OpenAI API (key OPENAI_API_KEY). Lines: GPT-6.1 Terra; actions and vision: GPT-6 Luna."
+  ru: "Напрямую через API OpenAI (ключ OPENAI_API_KEY). Реплики — GPT-6.1 Terra, действия и зрение — GPT-6 Luna."
 order: 4
 models:
   default:

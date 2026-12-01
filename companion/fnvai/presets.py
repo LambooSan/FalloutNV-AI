@@ -13,6 +13,7 @@ from pathlib import Path
 
 import yaml
 
+from . import i18n
 from .keys import service_key
 from .providers import BUILTIN
 
@@ -45,13 +46,20 @@ def validate(models: dict, providers: dict | None = None) -> dict:
     return models
 
 
+def _localized(value) -> str:
+    """A preset's name or about: plain text, or {en: ..., ru: ...} read in the panel's language."""
+    if isinstance(value, dict):
+        value = value.get(i18n.current()) or value.get("en") or next(iter(value.values()), "")
+    return str(value or "")
+
+
 def load(preset_id: str, root: Path | None = None) -> dict | None:
     """{id, name, about, builtin, models}, or None if there is no such preset."""
     path = _path(preset_id, root)
     if not path.exists():
         return None
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return {"id": preset_id, "name": str(raw.get("name") or path.stem), "about": str(raw.get("about") or ""),
+    return {"id": preset_id, "name": _localized(raw.get("name")) or path.stem, "about": _localized(raw.get("about")),
             "builtin": not preset_id.startswith(MINE + "/"), "models": raw.get("models") or {},
             "providers": raw.get("providers") or {},
             "order": int(raw.get("order") or 100)}
@@ -116,7 +124,7 @@ def import_text(content: str, root: Path | None = None, providers: dict | None =
     models = {role: _own_keys(entry) for role, entry in raw["models"].items() if isinstance(entry, dict)}
     brought = {pid: _own_keys(settings) for pid, settings in (raw.get("providers") or {}).items()
                if isinstance(settings, dict) and pid not in BUILTIN and pid not in (providers or {})}
-    return save(str(raw.get("name") or "Импорт"), str(raw.get("about") or ""), models, root,
+    return save(_localized(raw.get("name")) or i18n.t("Imported", "Импорт"), _localized(raw.get("about")), models, root,
                 {**brought, **(providers or {})})
 
 

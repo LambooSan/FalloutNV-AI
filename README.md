@@ -80,15 +80,19 @@ Then open http://127.0.0.1:8766, pick a model preset (or set `models.default`), 
 
 ### Settings panel
 
-While the companion runs, http://127.0.0.1:8766 (localhost only) has:
+While the companion runs, http://127.0.0.1:8766 (localhost only, no internet needed) has these tabs:
 
-- status and log;
-- **providers** (address and key once, with a check button) and **models by role** with rotation slots and presets;
-- voice, conversation, initiative, rumours and memory settings, applied without a restart where possible;
-- **characters**: each NPC's lore entry edited field by field (file comments are kept), rewritten or drafted by the `lore` model; their voice sample and a test line; their memories of you; what the game knows of them;
-- the **lore library**: edit, check, stubs from the game files, apply without a restart.
+| Tab | What's there |
+|---|---|
+| **Status** | parts, models in use, the log, and a *First steps* checklist until everything is in place |
+| **Models** | presets, **providers** (address and key once, with a check button), **models by role** with rotation and backup slots |
+| **Voice** | your microphone and Whisper, the NPC voice engine and its settings, Russian stress marks |
+| **NPC behaviour** | who hears and answers, NPCs speaking first, what NPCs see, memory, rumours |
+| **Characters** | each NPC's lore entry edited field by field (file comments are kept), rewritten or drafted by the `lore` model; their voice sample and a test line; their memories of you; what the game knows of them |
+| **Lore** | the library's files: edit, check, stubs from the game files, apply without a restart |
+| **System** | panel language, ports, and clearing NPC memories and rumours |
 
-Saving settings rewrites `config.yaml`; the previous file stays as `config.yaml.bak` (its comments are not kept).
+The panel speaks English and Russian: `web.language` in `config.yaml` (`auto` follows the game's language, else the browser's), or the EN/RU switch in its header. Saving settings (`Ctrl+S` works too) applies what it can at once and rewrites `config.yaml`; the previous file stays as `config.yaml.bak` (its comments are not kept).
 
 ### Trying it in game
 
@@ -212,15 +216,19 @@ copy config.example.yaml config.yaml
 
 ### Панель настроек
 
-Пока компаньон запущен, на http://127.0.0.1:8766 (только с localhost) есть:
+Пока компаньон запущен, на http://127.0.0.1:8766 (только с localhost, интернет не нужен) есть вкладки:
 
-- статус и лог;
-- **провайдеры** (адрес и ключ один раз, с кнопкой проверки) и **модели по ролям** со слотами ротации и пресетами;
-- настройки голоса, разговора, инициативы NPC, слухов и памяти — по возможности применяются без перезапуска;
-- **персонажи**: запись лора каждого NPC, редактируемая по полям (комментарии в файле сохраняются), переписывание или черновик от модели `lore`; образец голоса и тестовая фраза; что NPC помнит о вас; что о нём знает игра;
-- **библиотека знаний**: правка, проверка, заготовки из файлов игры, применение без перезапуска.
+| Вкладка | Что там |
+|---|---|
+| **Статус** | части, используемые модели, лог и список «Первые шаги», пока всё не настроено |
+| **Модели** | пресеты, **провайдеры** (адрес и ключ один раз, с кнопкой проверки), **модели по ролям** со слотами ротации и резервными |
+| **Голос** | микрофон и Whisper, движок озвучки NPC и его настройки, ударения в русском |
+| **Поведение** | кто слышит и отвечает, NPC заговаривают первыми, что NPC видят, память, слухи |
+| **Персонажи** | запись лора каждого NPC, редактируемая по полям (комментарии в файле сохраняются), переписывание или черновик от модели `lore`; образец голоса и тестовая фраза; что NPC помнит о вас; что о нём знает игра |
+| **Знания** | файлы библиотеки: правка, проверка, заготовки из файлов игры, применение без перезапуска |
+| **Система** | язык панели, порты, очистка памяти NPC и слухов |
 
-Сохранение настроек перезаписывает `config.yaml`; предыдущий файл остаётся как `config.yaml.bak` (комментарии в нём не сохраняются).
+Панель говорит по-английски и по-русски: `web.language` в `config.yaml` (`auto` — по языку игры, иначе браузера) или переключатель EN/RU в её заголовке. Сохранение настроек (работает и `Ctrl+S`) сразу применяет что можно и перезаписывает `config.yaml`; предыдущий файл остаётся как `config.yaml.bak` (комментарии в нём не сохраняются).
 
 ### Проверка в игре
 

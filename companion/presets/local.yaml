@@ -1,5 +1,9 @@
-name: Локальный сервер
-about: LM Studio / Bionic на этом компьютере, одна модель на всё. Gemma 4 12B понимает и картинки.
+name:
+  en: "Local server"
+  ru: "Локальный сервер"
+about:
+  en: "LM Studio / Bionic on this computer, one model for everything. Gemma 4 12B understands images too."
+  ru: "LM Studio / Bionic на этом компьютере, одна модель на всё. Gemma 4 12B понимает и картинки."
 order: 5
 models:
   default:

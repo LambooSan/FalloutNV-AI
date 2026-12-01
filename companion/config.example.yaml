@@ -9,6 +9,7 @@ web:
   enabled: true
   port: 8766
   open_browser: false              # open the panel when the companion starts
+  language: auto                   # the panel's language: en, ru, or auto (the game's, else the browser's)
 
 # auto = detect from the game's localization; or force a code: ru, en, de, fr, ...
 language: auto

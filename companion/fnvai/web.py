@@ -1,7 +1,9 @@
 """Settings panel in the browser (http://127.0.0.1:8766 by default).
 
-Stdlib HTTP in a background thread: one static page (web/index.html) and a small JSON API for the
-status and log, config.yaml, the lore files, and the lore_check / lore_stub tools.
+Stdlib HTTP in a background thread: one page (web/index.html with panel.css and panel.js, no files from
+the internet) and a small JSON API for the status and log, config.yaml, the lore files, and the
+lore_check / lore_stub tools. The page speaks English and Russian; it sends its language in the
+X-FNVAI-Lang header and the API answers in it (see i18n.py).
 
 It only answers requests addressed to localhost, and every write needs the X-FNVAI header: a web page
 from elsewhere can't send that header without a CORS preflight, which this server never approves.
@@ -27,14 +29,19 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import yaml
 
-from . import characters, keys, presets, providers
+from . import characters, i18n, keys, presets, providers
 from .config import MODEL_ROLES, Config, LLMConfig, _model_configs, load_config
+
+from .i18n import t
 
 log = logging.getLogger(__name__)
 
 COMPANION_DIR = Path(__file__).resolve().parents[1]
 LORE_DIR = COMPANION_DIR / "lore"
-PAGE = Path(__file__).resolve().parent / "web" / "index.html"
+WEB_DIR = Path(__file__).resolve().parent / "web"
+PAGE = WEB_DIR / "index.html"
+# The page's own files; nothing else in web/ (or above it) is served.
+ASSETS = {"/panel.css": "text/css; charset=utf-8", "/panel.js": "text/javascript; charset=utf-8"}
 GAME_FILE = COMPANION_DIR / "cache" / "game.json"  # the last game's Data folder, for the tools
 _LOCAL_HOSTS = ("127.0.0.1", "localhost")
 _NPC_FILE = re.compile(r"^[a-z0-9_-]{1,40}\.yaml$")
@@ -138,13 +145,13 @@ class Status:
             if not enabled:
                 return {"state": "off"}
             if component is None:
-                return {"state": "off", "detail": "выключено ключом запуска"}
+                return {"state": "off", "detail": t("switched off by a command-line flag", "выключено ключом запуска")}
             if component.ready:
                 return {"state": "ready"}
             if component.error == "still loading":
-                return {"state": "wait", "detail": "загружается"}
+                return {"state": "wait", "detail": t("loading", "загружается")}
             if component.error is None:  # speech needs the game's voice files
-                return {"state": "wait", "detail": "ждёт подключения игры"}
+                return {"state": "wait", "detail": t("waiting for the game", "ждёт подключения игры")}
             return {"state": "error", "detail": component.error}
 
         config = self.config
@@ -160,7 +167,7 @@ class Status:
                        for role in self.roles],
             "voice": part(self.voice, config.voice.enabled),
             "tts": {**part(self.speech, config.tts.enabled),
-                    **({"detail": "громкость 0 — NPC говорят беззвучно"} if config.tts.enabled and config.tts.volume <= 0
+                    **({"detail": t("volume 0: NPCs speak silently", "громкость 0 — NPC говорят беззвучно")} if config.tts.enabled and config.tts.volume <= 0
                        else {})},
             "vision": {"state": "ready" if config.vision.enabled and "vision" in self.roles else "off"},
             "actions": {"state": "ready" if "actions" in self.roles else "off"},
@@ -362,7 +369,8 @@ def run_tool(script: str, args: list[str]) -> dict:
 def tool_args(body: dict) -> list[str]:
     data_dir = body.get("data_dir") or game_files().get("data_dir")
     if not data_dir:
-        raise ValueError("не знаю, где папка Data игры: запустите игру с плагином или укажите путь")
+        raise ValueError(t("don't know where the game's Data folder is: start the game with the plugin or enter the path",
+                           "не знаю, где папка Data игры: запустите игру с плагином или укажите путь"))
     return ["--data-dir", str(data_dir), "--code-page", body.get("code_page") or game_files().get("code_page", "cp1251")]
 
 
@@ -370,14 +378,14 @@ def stub(body: dict) -> dict:
     args = tool_args(body)
     mode, query = body.get("mode"), (body.get("query") or "").strip()
     if mode not in ("edid", "name", "near") or not query:
-        raise ValueError("нужен способ поиска и строка")
+        raise ValueError(t("pick what to search by and type something", "нужен способ поиска и строка"))
     args += [f"--{mode}", query]
     if body.get("generic"):
         args.append("--generic")
     if body.get("out"):
         name = body["out"] if body["out"].endswith(".yaml") else body["out"] + ".yaml"
         if not _NPC_FILE.match(name):
-            raise ValueError("имя файла: латинские буквы, цифры, - и _")
+            raise ValueError(t("file name: latin letters, digits, - and _", "имя файла: латинские буквы, цифры, - и _"))
         args += ["--out", str(LORE_DIR / "npcs" / name)]
     return run_tool("lore_stub.py", args)
 
@@ -513,7 +521,7 @@ def roster(status: Status, folder: str = "") -> dict:
             r["voice"] = r["voice"] or game.voice
             r["female"] = game.female if r["female"] is None else r["female"]
         # Actors that only overheard, remembered before memories noted who they are: a levelled spawn, say.
-        r["name"] = r["name"] or r["edid"] or f"без имени · {r['id'][4:]}"
+        r["name"] = r["name"] or r["edid"] or t("no name", "без имени") + f" · {r['id'][4:]}"
     return {"characters": sorted(rows.values(), key=lambda r: r["name"].lower()),
             "regions": ENTRIES.regions(), "files": ENTRIES.files(), "folder": folder, "folders": folders,
             "catalog": len(catalog) if catalog is not None else 0, "game": game_files()}
@@ -636,20 +644,20 @@ def ask_lore_model(status: Status, body: dict) -> dict:
 
 def change_memory(status: Status, body: dict) -> dict:
     if status.memory is None:
-        raise ValueError("память выключена")
+        raise ValueError(t("memory is off", "память выключена"))
     folder, ref = body.get("folder") or "", int(body.get("ref"))
     if folder not in status.run(status.memory.folders):
-        raise ValueError(f"нет памяти игрока {folder}")
+        raise ValueError(t("no memories of player", "нет памяти игрока") + f" {folder}")
     if body.get("action") == "forget":
         status.run(lambda: status.memory.forget(folder, ref, body.get("lines") or [], body.get("gists") or []))
     elif body.get("action") == "write":
         status.run(lambda: status.memory.write_gist(folder, ref, body.get("text") or "", body.get("position")))
     else:
-        raise ValueError("action: forget или write")
+        raise ValueError(t("action: forget or write", "action: forget или write"))
     return {"ok": True}
 
 
-CLEAR_WORD = "ОЧИСТИТЬ"  # typed in the panel to confirm: wiping can't be undone
+CLEAR_WORDS = {"en": "CLEAR", "ru": "ОЧИСТИТЬ"}  # typed in the panel to confirm: wiping can't be undone
 
 
 def _rumors(status: Status):
@@ -661,25 +669,26 @@ def cache_info(status: Status) -> dict:
     rumors = _rumors(status)
     return {"memory": status.run(status.memory.count) if status.memory is not None else None,
             "rumors": status.run(rumors.count) if rumors is not None else None,
-            "word": CLEAR_WORD}
+            "word": CLEAR_WORDS[i18n.current()]}
 
 
 def clear_cache(status: Status, body: dict) -> dict:
     """Wipes what was asked for, once the word was typed. Memories and rumours of every player character."""
-    if str(body.get("confirm") or "").strip().upper() != CLEAR_WORD:
-        raise ValueError(f"не подтверждено: нужно ввести {CLEAR_WORD}")
+    if str(body.get("confirm") or "").strip().upper() not in CLEAR_WORDS.values():
+        word = CLEAR_WORDS[i18n.current()]
+        raise ValueError(t(f"not confirmed: type {word}", f"не подтверждено: нужно ввести {word}"))
     done = {}
     if body.get("memory"):
         if status.memory is None:
-            raise ValueError("память выключена")
+            raise ValueError(t("memory is off", "память выключена"))
         done["memory"] = status.run(status.memory.wipe)
     if body.get("rumors"):
         rumors = _rumors(status)
         if rumors is None:
-            raise ValueError("слухи выключены")
+            raise ValueError(t("rumours are off", "слухи выключены"))
         done["rumors"] = status.run(rumors.wipe)
     if not done:
-        raise ValueError("ничего не выбрано")
+        raise ValueError(t("nothing selected", "ничего не выбрано"))
     return done
 
 
@@ -691,7 +700,7 @@ def _voice_library(status: Status):
         return speech._library
     data_dir = game_files().get("data_dir")
     if not data_dir:
-        raise ValueError("не знаю, где папка Data игры: запустите игру с плагином хотя бы раз")
+        raise ValueError(t("don't know where the game's Data folder is: start the game with the plugin at least once", "не знаю, где папка Data игры: запустите игру с плагином хотя бы раз"))
     return VoiceLibrary(Path(data_dir), COMPANION_DIR / "cache")
 
 
@@ -715,7 +724,7 @@ def voice_info(status: Status, voice: str, female: bool) -> dict:
 def voice_clip(status: Status, voice: str, female: bool) -> bytes:
     reference = status.speech.reference_for(voice, female, _voice_library(status)) if status.speech else None
     if reference is None:
-        raise ValueError(f"нет образца голоса {voice}")
+        raise ValueError(t("no voice sample for", "нет образца голоса") + f" {voice}")
     return reference.read_bytes()
 
 
@@ -723,12 +732,12 @@ def save_words(status: Status, voice: str, female: bool, text: str) -> None:
     """Corrected words of a single-line reference (Qwen3-TTS clones better with the exact words)."""
     text = text.strip()
     if status.speech is None or not status.speech.single_reference:
-        raise ValueError("слова образца нужны только Qwen3-TTS")
+        raise ValueError(t("only Qwen3-TTS uses the sample's words", "слова образца нужны только Qwen3-TTS"))
     if not text:
-        raise ValueError("пустые слова")
+        raise ValueError(t("the words are empty", "пустые слова"))
     reference = status.speech.reference_for(voice, female, _voice_library(status))
     if reference is None:
-        raise ValueError(f"нет образца голоса {voice}")
+        raise ValueError(t("no voice sample for", "нет образца голоса") + f" {voice}")
     reference.with_suffix(".txt").write_text(text, encoding="utf-8")
     forget = getattr(status.speech.engine, "forget", None)
     if forget is not None:
@@ -744,7 +753,7 @@ def voice_test(status: Status, voice: str, female: bool, text: str) -> bytes:
     from .tts import OUTPUT_RATE
 
     if status.speech is None:
-        raise ValueError("озвучка выключена")
+        raise ValueError(t("NPC voices are off", "озвучка выключена"))
     language = status.language or ("ru" if re.search(r"[а-яё]", text, re.IGNORECASE) else "en")
     audio = status.speech.sample(voice, female, text, language, _voice_library(status))
     buffer = io.BytesIO()
@@ -753,6 +762,16 @@ def voice_test(status: Status, voice: str, female: bool, text: str) -> bytes:
 
 
 # --- HTTP ----------------------------------------------------------------------------------------
+
+def page(status: Status) -> bytes:
+    """index.html with the language web.language asks for ("" lets the browser's language decide)."""
+    try:
+        setting = load_config(status.config_path).web.language
+    except Exception:  # a broken config.yaml still gets its panel, to be fixed there
+        setting = status.config.web.language
+    language = i18n.panel_language(setting, status.language)
+    return PAGE.read_bytes().replace(b'data-panel-lang=""', f'data-panel-lang="{language}"'.encode(), 1)
+
 
 class Handler(BaseHTTPRequestHandler):
     status: Status  # set on the subclass made by start()
@@ -780,9 +799,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, b"localhost only", "text/plain")
         url = urlparse(self.path)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        i18n.use(self.headers.get("X-FNVAI-Lang"))
         try:
             if url.path == "/":
-                self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                self._send(200, page(self.status), "text/html; charset=utf-8")
+            elif url.path in ASSETS:
+                self._send(200, (WEB_DIR / url.path[1:]).read_bytes(), ASSETS[url.path])
             elif url.path == "/api/status":
                 self._json(self.status.snapshot())
             elif url.path == "/api/config":
@@ -808,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/characters/search":
                 catalog = self.status.catalog()
                 if catalog is None:
-                    raise ValueError("не знаю, где папка Data игры: запустите игру с плагином хотя бы раз")
+                    raise ValueError(t("don't know where the game's Data folder is: start the game with the plugin at least once", "не знаю, где папка Data игры: запустите игру с плагином хотя бы раз"))
                 have = ENTRIES.all()
                 self._json({"found": [{"edid": n.edid, "name": n.name, "female": n.female, "voice": n.voice,
                                        "places": n.places[:2], "in_library": n.edid.lower() in have}
@@ -827,6 +849,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._local() or self.headers.get("X-FNVAI") != "1":
             return self._send(403, b"forbidden", "text/plain")
+        i18n.use(self.headers.get("X-FNVAI-Lang"))
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             path = urlparse(self.path).path
@@ -858,7 +881,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True})
             elif path == "/api/lore/reload":
                 if self.status.reload_lore is None:
-                    raise ValueError("компаньон ещё запускается")
+                    raise ValueError(t("the companion is still starting", "компаньон ещё запускается"))
                 self._json({"ok": True, "summary": self.status.reload_lore()})
             elif path == "/api/lore/check":
                 self._json(run_tool("lore_check.py", tool_args(body)))

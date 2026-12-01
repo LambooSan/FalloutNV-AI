@@ -1,5 +1,9 @@
-name: OpenRouter — сбалансированно
-about: Claude Haiku 5.5 и GPT-6 Luna по очереди; действия — DeepSeek V4.1 Flash. Быстро и недорого.
+name:
+  en: "OpenRouter — balanced"
+  ru: "OpenRouter — сбалансированно"
+about:
+  en: "Claude Haiku 5.5 and GPT-6 Luna taking turns; actions: DeepSeek V4.1 Flash. Fast and inexpensive."
+  ru: "Claude Haiku 5.5 и GPT-6 Luna по очереди; действия — DeepSeek V4.1 Flash. Быстро и недорого."
 order: 2
 models:
   default:

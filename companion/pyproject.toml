@@ -54,4 +54,4 @@ include = ["fnvai*"]
 asyncio_mode = "auto"
 
 [tool.setuptools.package-data]
-fnvai = ["web/*.html"]
+fnvai = ["web/*.html", "web/*.css", "web/*.js"]

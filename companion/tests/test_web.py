@@ -135,7 +135,44 @@ def test_writes_need_the_panel_header_and_a_local_host(panel):
     assert call(panel + "/api/lore/reload", {})[0] == 403
     assert call(panel + "/api/lore/reload", {}, {"X-FNVAI": "1", "Host": "evil.example"})[0] == 403
     code, body = call(panel + "/api/lore/reload", {}, {"X-FNVAI": "1"})
-    assert code == 400 and "запускается" in json.loads(body)["error"]  # no game server in this test
+    assert code == 400 and "still starting" in json.loads(body)["error"]  # no game server in this test
+
+
+def test_the_page_comes_with_its_own_files_and_nothing_else(panel):
+    code, page = call(panel + "/")
+    assert b'href="/panel.css"' in page and b'src="/panel.js"' in page
+    assert b"googleapis" not in page  # nothing fetched from the internet
+    for asset, kind in (("/panel.css", "--accent"), ("/panel.js", "X-FNVAI-Lang")):
+        code, body = call(panel + asset)
+        assert code == 200 and kind.encode() in body
+    for elsewhere in ("/index.html", "/web.py", "/../web.py", "/panel.js.bak"):
+        assert call(panel + elsewhere)[0] == 404
+
+
+def test_the_panel_answers_in_the_language_it_asks_in(panel, monkeypatch):
+    monkeypatch.setattr(web.i18n, "_current", "en")  # restored after the test: the setting is module-wide
+    reload = (panel + "/api/lore/reload", {})
+    code, body = call(*reload, {"X-FNVAI": "1", "X-FNVAI-Lang": "ru"})
+    assert "запускается" in json.loads(body)["error"]
+    code, body = call(*reload, {"X-FNVAI": "1"})  # no header: the last language holds
+    assert "запускается" in json.loads(body)["error"]
+    code, body = call(*reload, {"X-FNVAI": "1", "X-FNVAI-Lang": "en-US"})
+    assert "still starting" in json.loads(body)["error"]
+    call(*reload, {"X-FNVAI": "1", "X-FNVAI-Lang": "de"})  # one the panel doesn't speak: unchanged
+    assert web.i18n.current() == "en"
+
+
+def test_web_language_picks_the_pages_language(tmp_path):
+    path = tmp_path / "config.yaml"
+    status = web.Status(Config(), path, ["dialogue"])
+    assert b'data-panel-lang=""' in web.page(status)  # auto without a game: the browser decides
+    status.language = "ru"
+    assert b'data-panel-lang="ru"' in web.page(status)  # auto: the game's language
+    path.write_text("web: {language: en}\n", encoding="utf-8")
+    assert b'data-panel-lang="en"' in web.page(status)
+    status.language = "de"
+    path.write_text("web: {language: auto}\n", encoding="utf-8")
+    assert b'data-panel-lang=""' in web.page(status)
 
 
 # --- the Characters page ---
@@ -299,7 +336,7 @@ def test_memories_are_edited_on_the_companions_side(characters_panel):
     post_json(url + "/api/characters/memory", {"action": "forget", "folder": "Курьер", "ref": 0x10A0C1, "lines": [0]})
     assert status.memory.lines(0x10A0C1) == [] and status.memory.gists(0x10A0C1) == ["Курьер торговался."]
     refused = post_json(url + "/api/characters/memory", {"action": "forget", "folder": "../x", "ref": 1}, 400)
-    assert "нет памяти" in refused["error"]
+    assert "no memories" in refused["error"]
 
 
 def test_the_voice_tab_plays_the_reference_fixes_its_words_and_tests_a_line(characters_panel):
@@ -332,7 +369,7 @@ def test_clearing_the_cache_wipes_memories_and_rumours_only_when_confirmed(tmp_p
     status = web.Status(Config(), tmp_path / "config.yaml", ["dialogue"])
     status.memory, status.dialogue = memory, SimpleNamespace(rumors=rumors)
 
-    assert web.cache_info(status) == {"memory": 2, "rumors": 1, "word": web.CLEAR_WORD}
+    assert web.cache_info(status) == {"memory": 2, "rumors": 1, "word": "CLEAR"}
     with pytest.raises(ValueError):
         web.clear_cache(status, {"memory": True, "rumors": True, "confirm": "да"})
     assert web.cache_info(status)["memory"] == 2  # nothing touched without the word
@@ -340,5 +377,5 @@ def test_clearing_the_cache_wipes_memories_and_rumours_only_when_confirmed(tmp_p
     assert web.clear_cache(status, {"memory": True, "rumors": False, "confirm": "очистить"}) == {"memory": 2}
     assert memory.lines(2) == [] and not list((tmp_path / "memory").rglob("*.json"))
     assert rumors.count() == 1
-    assert web.clear_cache(status, {"rumors": True, "confirm": web.CLEAR_WORD}) == {"rumors": 1}
+    assert web.clear_cache(status, {"rumors": True, "confirm": "clear"}) == {"rumors": 1}
     assert not (tmp_path / "rumors.json").exists() and Rumors(tmp_path / "rumors.json").count() == 0

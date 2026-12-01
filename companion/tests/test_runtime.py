@@ -43,14 +43,14 @@ async def test_saving_applies_what_changed_and_says_what_needs_a_restart():
     new.server.port = 9999
 
     summary = await runtime.apply(new)
-    assert "модели" in summary and "разговор" in summary and "память" in summary
-    assert "после перезапуска: порты игры и панели" in summary
+    assert "models" in summary and "conversation" in summary and "memory" in summary
+    assert "after a restart: game and panel ports" in summary
     assert runtime.config is new and runtime.dialogue._model is not model
     assert runtime.dialogue.memory.limit == 9
     assert FakeSession.reconfigured == 1
     assert runtime.config.models["dialogue"].provider == "mock"  # --mock holds across reloads
 
-    assert await runtime.apply(copy.deepcopy(new)) == "ничего не изменилось"
+    assert await runtime.apply(copy.deepcopy(new)) == "nothing changed"
 
 
 async def test_a_volume_change_keeps_the_loaded_voice_engine():
@@ -60,11 +60,11 @@ async def test_a_volume_change_keeps_the_loaded_voice_engine():
     new.tts.volume = 0.5
 
     summary = await runtime.apply(new)
-    assert summary == "применено: вывод голоса"
+    assert summary == "applied: voice output"
     assert runtime.speech.engine is engine and runtime.speech.ready is False  # waits for the game, not a load
     assert runtime.speech.error is None and FakeEngine.loads == 0
     assert runtime.speech.local_player is player and player.volume == 0.5
 
     off = copy.deepcopy(new)
     off.tts.enabled = False
-    assert await runtime.apply(off) == "применено: озвучка выключена" and runtime.speech is None
+    assert await runtime.apply(off) == "applied: NPC voices off" and runtime.speech is None

@@ -26,6 +26,7 @@ class WebConfig:
     host: str = "127.0.0.1"
     port: int = 8766
     open_browser: bool = False  # open the panel when the companion starts
+    language: str = "auto"      # the panel's own language: en, ru, or auto (the game's, else the browser's)
 
 
 @dataclass
