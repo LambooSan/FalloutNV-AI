@@ -1,0 +1,18 @@
+# The companion's virtual environment in one command, run from companion\:
+#
+#   python -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+#
+# Dependencies themselves are declared in pyproject.toml; this file only adds the PyTorch CUDA index,
+# so torch/torchaudio come as CUDA builds (PyPI only has CPU-only builds for Windows).
+# cu128 covers RTX 20xx..50xx; for older cards or a newer driver pick another index from pytorch.org.
+#
+# Optional extras, change the last line to e.g. -e .[dev,edge] or -e .[dev,all]:
+#   edge    tts.engine: edge (Microsoft Edge online voices)
+#   qwen    tts.engine: qwen (faster-qwen3-tts; uninstall plain qwen-tts first)
+#   stress  RUAccent stress marks for Russian (tts.stress_model)
+#   all     all three
+
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+-e .[dev]

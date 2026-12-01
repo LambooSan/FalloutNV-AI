@@ -2,10 +2,11 @@
 name = "fnvai"
 version = "0.1.0"
 description = "Companion process for the FNVAI Fallout: New Vegas mod: LLM dialogue for NPCs"
-requires-python = ">=3.11"
+# coqui-tts supports up to 3.14; 3.12 is what the companion is developed and tested on.
+requires-python = ">=3.11,<3.15"
 dependencies = [
     "openai>=1.40",
-    "httpx>=0.27",  # LM Studio / Bionic model management API
+    "httpx>=0.27",  # LM Studio / Ollama / etc model management API
     "pyyaml>=6.0",
     "ruamel.yaml>=0.18",  # the panel edits lore entries keeping the files' comments and wrapping
     "numpy>=1.26",
@@ -14,10 +15,14 @@ dependencies = [
     # CUDA runtime for faster-whisper on the GPU (no system CUDA toolkit needed)
     "nvidia-cublas-cu12; sys_platform == 'win32'",
     "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
-    # NPC voices. Install torch first from the CUDA index (RTX 50xx needs cu128 or newer):
+    # NPC voices. torch must come from the CUDA index, or PyPI gives a CPU-only build on Windows
+    # (RTX 50xx needs cu128 or newer): use requirements.txt, or install it first by hand:
     #   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+    "torch>=2.5",
+    "torchaudio>=2.5",
     "soundfile>=0.12",
     "coqui-tts[codec]>=0.27",
+    "num2words>=0.5.14",  # silero: digits read out as words
     # NPC vision: Desktop Duplication capture of the game window
     "dxcam>=0.0.5; sys_platform == 'win32'",
     "pillow>=10",
@@ -25,6 +30,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+# Every optional voice feature at once
+all = ["fnvai[edge,qwen,stress]"]
 edge = ["edge-tts>=6.1"]  # tts.engine: edge
 # tts.engine: qwen. CUDA graphs, ~5x faster than plain qwen-tts; brings qwen-tts-hf (the same qwen_tts package
 # without plain qwen-tts's transformers 4.57.3 pin): uninstall qwen-tts first.

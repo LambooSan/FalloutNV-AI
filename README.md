@@ -1,58 +1,267 @@
 # FNVAI
 
-AI-driven conversations with NPCs in Fallout: New Vegas.
+**[English](#english) · [Русский](#русский)**
 
-Two parts:
+---
 
-- **plugin/**: a 32-bit xNVSE plugin (C++). Reads game state (the NPC, who is nearby, quest progress, equipment), sends it to the companion, shows replies and carries out NPC actions. Kept deliberately thin.
-- **companion/**: a 64-bit Python process. Speech recognition, prompts and lore, the language model (any OpenAI-compatible endpoint, cloud or local), cloned NPC voices, vision and action selection.
+<a id="english"></a>
 
-They talk over `127.0.0.1:8765` using newline-delimited JSON.
+## English
 
-## What it does
+AI-driven conversations with NPCs in Fallout: New Vegas: talk to anyone by voice, hear them answer in their own (cloned) voice, and watch them act on what was said.
 
-- **Talk by voice**: hold the push-to-talk key (default `B`), speak, release. Whisper transcribes, primed with local names.
-- **Replies in the game's language**, detected from the localization.
-- **Lore**: per-NPC bios, regional and world knowledge in `companion/lore/*.yaml`, keyed by ESM editor IDs; `{EditorID}` placeholders become the player's localized names. Facts can depend on quest stages (`if: VCG02.done(50)`).
-- **Scenes**: NPCs within earshot hear the conversation and remember it; calling someone by name ("Труди, ...") makes them answer; a bystander who gets mentioned may join in.
-- **NPCs speak first**: someone near who sees you may start a conversation: about a killing just now, a drawn gun, news about you, after a long time apart, or on first meeting (`initiative:` in config.yaml, `LookAroundSeconds` in FNVAI.ini). Answer with push-to-talk.
-- **Voices** by a choice of engines (`tts.engine`): XTTS-v2 cloning the game's own voice acting, here or in xtts-api-server (Coqui Public Model License: non-commercial; opt in with `tts.accept_coqui_license`); Qwen3-TTS, livelier clones from one game line and its words (heard by Whisper), inside the companion (`pip install faster-qwen3-tts`, CUDA graphs) or through the QwenTTS Adapter; Silero (Russian stress); Microsoft Edge online voices; any OpenAI-style `/v1/audio/speech` server (OpenAI, Kokoro); ElevenLabs.
-- **Vision**: the frame at push-to-talk is described by a vision model while the player speaks; exact equipment comes from the game.
-- **Actions**: follow, stop, attack, open trade, give or take caps, sell or give items listed in the NPC's `goods:`. The plugin only runs a fixed whitelist of game commands.
+### How it works
 
-## Building the plugin
+The mod has two parts that talk over `127.0.0.1:8765` using newline-delimited JSON:
 
-Requires Visual Studio 2022 (or Build Tools) with the C++ workload. xNVSE 6.4.8 sources go in `plugin/external/xNVSE`:
+| Part | What it is | What it does |
+|---|---|---|
+| [plugin/](plugin/) | 32-bit xNVSE plugin (C++) | Reads game state (the NPC, who is nearby, quests, reputation, the player's condition, equipment), sends it to the companion, plays NPC voices positioned at the speaker, and runs NPC actions. Kept deliberately thin: it executes only a fixed whitelist of game commands. |
+| [companion/](companion/) | 64-bit Python process | Speech recognition, prompts and lore, language models (any OpenAI-compatible endpoint, cloud or local), NPC voices, vision, action selection, memory and rumours, and a settings panel in the browser. |
+
+### Features
+
+- **Talk by voice.** Hold push-to-talk (default `B`), speak, release. Whisper transcribes, primed with local names. Shouting or whispering is noticed, relative to your usual level.
+- **Replies in the game's language**, detected from its localization (or forced with `language:`).
+- **Lore.** Per-NPC bios, regional, faction and world knowledge in [companion/lore/](companion/lore/), keyed by ESM editor IDs. `{EditorID}` placeholders become the names your localization shows. Facts can depend on quest stages (`if: VCG02.done(50)`). Format: [docs/lore-format.md](docs/lore-format.md) (in Russian).
+- **Scenes.** NPCs within earshot hear the conversation and remember it; calling someone by name makes them answer; a bystander who gets mentioned may join in; NPCs may trade a few lines among themselves.
+- **NPCs speak first.** Someone nearby who sees you may start a conversation: about a killing just now, a drawn gun, news about you, after a long time apart, or on first meeting (`initiative:` in `config.yaml`, `LookAroundSeconds` in `FNVAI.ini`).
+- **Memory.** Each NPC remembers its recent lines with you and keeps older ones as a short gist, per player character, across restarts. Loading an earlier save forgets what happened after it.
+- **Rumours.** Threats, deals, crimes and favours spread on the game's clock to the witnesses' factions and people in the same area; big fights become known across the Mojave.
+- **The world as the game sees it.** NPCs know your reputation and crimes against their factions, which of your quests they have a part in, how you look (wounds, rads, a limp; companions notice thirst, hunger and chems and may patch you up), and how a fight is going for them.
+- **Voices** (`tts.engine`):
+  - `xtts` / `xtts_server`: XTTS-v2 cloning the game's own voice acting (Coqui Public Model License, non-commercial; opt in with `tts.accept_coqui_license`);
+  - `qwen` / `qwen_server`: Qwen3-TTS, livelier clones from one game line and its words, inside the companion or via the QwenTTS Adapter;
+  - `silero`: Russian with correct stress and «ё», runs fine on CPU;
+  - `edge`: Microsoft Edge online voices, free, no key;
+  - `openai_compatible`: any `/v1/audio/speech` server (OpenAI, Kokoro-FastAPI, LocalAI…);
+  - `elevenlabs`: your voice library, or clones of the game's voices.
+
+  Russian stress marks come from `lore/stress.txt` and, optionally, RUAccent. Voices play inside the game from the speaking NPC (`tts.output: game`) or through the PC's sound output.
+- **Vision.** The frame at push-to-talk is described by a vision model while you speak; exact equipment comes from the game.
+- **Actions.** Follow, stop, attack, open trade, give or take caps, sell or give items listed in the NPC's `goods:`, plus custom actions from [lore/actions.yaml](companion/lore/actions.yaml) built from the same safe steps.
+- **Models by role** (`dialogue`, `actions`, `lore`, `vision`), each with rotation and backup slots, from built-in providers (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, a local LM Studio / Ollama / llama.cpp server) or your own. Ready-made presets are in [companion/presets/](companion/presets/).
+- **Settings panel** at http://127.0.0.1:8766 (see below).
+
+### Requirements
+
+- Windows, Fallout: New Vegas with [xNVSE](https://github.com/xNVSE/NVSE) installed.
+- Python 3.11–3.14 (3.12 recommended).
+- An NVIDIA GPU is recommended (Whisper and voice cloning); CPU-only works with a smaller Whisper model and `silero`, `edge` or a cloud TTS.
+- A language model: an API key for a cloud provider, or a local OpenAI-compatible server.
+- To build the plugin: Visual Studio 2022 (or Build Tools) with the C++ workload, CMake.
+
+### Building the plugin
+
+xNVSE 6.4.8 sources go in `plugin/external/xNVSE`:
 
 ```sh
 git clone --depth 1 --branch 6.4.8 https://github.com/xNVSE/NVSE.git plugin/external/xNVSE
-cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A Win32
+cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A Win32 -DFNV_DIR="D:/Game/FNVEE"
 cmake --build plugin/build --config Release
-cmake --install plugin/build --config Release   # copies FNVAI.dll (+ FNVAI.ini on first install) into FNV_DIR
+cmake --install plugin/build --config Release   # copies FNVAI.dll (+ FNVAI.ini on first install) into Data\NVSE\Plugins
 ```
 
-`FNV_DIR` defaults to `D:/Game/FNVEE`; pass `-DFNV_DIR=...` to the first command to change it.
+`FNV_DIR` is the game folder (default `D:/Game/FNVEE`). The plugin's settings (push-to-talk key, port, scan radius, code page) are in [FNVAI.ini](plugin/dist/FNVAI.ini). Set `CodePage=1252` for English/Western localizations (`1251` is for Cyrillic).
 
-## Running the companion
+### Running the companion
 
 ```sh
 cd companion
-python -m venv .venv
-.venv\Scripts\pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-.venv\Scripts\pip install -e ".[dev]"
-copy config.example.yaml config.yaml        # then set models.default: model, base_url and the API key variable
-.venv\Scripts\python -m fnvai               # --mock / --no-voice / --no-tts / --no-vision to switch parts off
+python -m venv .venv                          # Python 3.11–3.14; 3.12 recommended
+.venv\Scripts\pip install -r requirements.txt
+copy config.example.yaml config.yaml
+.venv\Scripts\python -m fnvai                 # --mock / --no-voice / --no-tts / --no-vision switch parts off
 ```
 
-While it runs, the settings panel is at http://127.0.0.1:8766: status and log, providers (address and key once, with a check button) and models by role with rotation slots that can be off or backups, voice, conversation, characters (each NPC's lore entry edited field by field with comments kept, rewritten or drafted by the `lore` model; their voice sample and a test line; their memories of you; what the game knows of them), and the lore library (edit, check, stubs from the game, apply without a restart). It answers on localhost only; saving settings rewrites `config.yaml` (the old one stays as `config.yaml.bak`, comments are not kept).
+[requirements.txt](companion/requirements.txt) installs the package from [pyproject.toml](companion/pyproject.toml) with the `dev` extra and takes torch/torchaudio from the PyTorch CUDA 12.8 index (PyPI only has CPU builds for Windows). Optional extras: `edge` (Edge voices), `qwen` (Qwen3-TTS; uninstall plain `qwen-tts` first), `stress` (RUAccent), `all` (all three). Add them with e.g. `.venv\Scripts\pip install -e ".[all]"`.
 
-Checks without the game (`companion\tools`): `fake_game.py` (plumbing), `llm_check.py` (dialogue quality), `tts_check.py` (NPC voices; `--engine` to compare engines), `action_check.py` (action choices). Unit tests: `.venv\Scripts\python -m pytest`.
+Then open http://127.0.0.1:8766, pick a model preset (or set `models.default`), and type your API key on the Providers page. Keys are stored in `keys.yaml` (not committed, never part of a preset); an environment variable named by `api_key_env` works too. Everything is also documented in [config.example.yaml](companion/config.example.yaml).
 
-## Trying it in game
+### Settings panel
+
+While the companion runs, http://127.0.0.1:8766 (localhost only) has:
+
+- status and log;
+- **providers** (address and key once, with a check button) and **models by role** with rotation slots and presets;
+- voice, conversation, initiative, rumours and memory settings, applied without a restart where possible;
+- **characters**: each NPC's lore entry edited field by field (file comments are kept), rewritten or drafted by the `lore` model; their voice sample and a test line; their memories of you; what the game knows of them;
+- the **lore library**: edit, check, stubs from the game files, apply without a restart.
+
+Saving settings rewrites `config.yaml`; the previous file stays as `config.yaml.bak` (its comments are not kept).
+
+### Trying it in game
 
 1. Start the companion, then the game, and load a save. Wait for `speech recognition ready` and the voice engine's `ready` in the companion log.
-2. **Voice:** hold `B` near an NPC, speak, release. Without anyone under the crosshair, the closest NPC facing you answers.
-3. **Typed:** open the console and type `AISay "Hello"` (the game console does not accept Cyrillic; use voice for that).
-4. Replies appear in the corner notification and are voiced; `FNVAI.log` in the game folder shows what the plugin did.
+2. **Voice:** hold `B` near an NPC, speak, release. With nobody under the crosshair, the closest NPC facing you (or your last partner) answers.
+3. **Typed:** open the console and type `AISay "Hello"` (the console does not accept Cyrillic; use voice for that).
+4. Replies show in the corner notification and are voiced; `FNVAI.log` in the game folder shows what the plugin did.
 
-Voice input records only while the key is held (0.3 s in-memory pre-roll). Vision grabs only the game window, only at push-to-talk, and never writes frames to disk. Nothing leaves the machine unless a model in `models:` points at a cloud endpoint, or `tts.engine` is a cloud service (edge, a cloud `openai_compatible`, elevenlabs: they get the NPC lines; elevenlabs with `clone_game_voices` also gets clips of the game's voice acting).
+### Tools and tests
+
+Without the game, in `companion\tools`:
+
+| Tool | Checks |
+|---|---|
+| `fake_game.py` | the plumbing: pretends to be the plugin |
+| `llm_check.py` | dialogue quality; `--list` shows a server's models |
+| `tts_check.py` | NPC voices; `--engine` compares engines |
+| `action_check.py` | action choices |
+| `lore_check.py` | the lore library against the game's files |
+| `lore_stub.py` | starter lore entries for NPCs from the game's files |
+
+Unit tests: `.venv\Scripts\python -m pytest`.
+
+### Project layout
+
+```
+plugin/              xNVSE plugin (C++): src/, dist/FNVAI.ini, CMakeLists.txt
+companion/
+├─ fnvai/            the companion package (fnvai/web/ is the settings panel)
+├─ lore/             world, factions, regions, NPC bios, actions, stress words
+├─ presets/          built-in model presets (your own go to presets/mine/)
+├─ tools/            checks and lore helpers
+├─ tests/            pytest suite
+└─ config.example.yaml
+docs/                lore format and background world notes (Russian)
+```
+
+### Privacy
+
+Voice input records only while the key is held (0.3 s in-memory pre-roll). Vision grabs only the game window, only at push-to-talk, and never writes frames to disk. Nothing leaves the machine unless a model in `models:` points at a cloud endpoint, or `tts.engine` is a cloud service (`edge`, a cloud `openai_compatible`, `elevenlabs`: they get the NPC lines; `elevenlabs` with `clone_game_voices` also gets clips of the game's voice acting).
+
+### Licensing notes
+
+XTTS-v2 weights are under the Coqui Public Model License and Silero models under CC BY-NC-SA 4.0: both are non-commercial. Game assets (voices, master files) are read from your own installation and are not distributed.
+
+---
+
+<a id="русский"></a>
+
+## Русский
+
+Разговоры с NPC в Fallout: New Vegas на базе ИИ: говорите с кем угодно голосом, слушайте ответ его собственным (клонированным) голосом и смотрите, как он действует по итогам разговора.
+
+### Как это устроено
+
+Мод состоит из двух частей, которые общаются через `127.0.0.1:8765` построчным JSON:
+
+| Часть | Что это | Что делает |
+|---|---|---|
+| [plugin/](plugin/) | 32-битный плагин xNVSE (C++) | Читает состояние игры (NPC, кто рядом, квесты, репутация, состояние игрока, снаряжение), отправляет его компаньону, проигрывает голоса NPC из точки, где стоит говорящий, и выполняет действия NPC. Намеренно тонкий: исполняет только фиксированный белый список игровых команд. |
+| [companion/](companion/) | 64-битный процесс на Python | Распознавание речи, промпты и лор, языковые модели (любой OpenAI-совместимый сервер, облачный или локальный), голоса NPC, зрение, выбор действий, память и слухи, панель настроек в браузере. |
+
+### Возможности
+
+- **Разговор голосом.** Зажмите клавишу рации (по умолчанию `B`), скажите, отпустите. Whisper распознаёт речь с подсказкой местных имён. Крик и шёпот замечаются относительно вашей обычной громкости.
+- **Ответы на языке игры** — определяется по локализации (или задаётся в `language:`).
+- **Лор.** Биографии NPC, знания районов, фракций и мира в [companion/lore/](companion/lore/), по editor ID из ESM. Плейсхолдеры `{EditorID}` превращаются в имена из вашей локализации. Факты могут зависеть от стадий квестов (`if: VCG02.done(50)`). Формат: [docs/lore-format.md](docs/lore-format.md).
+- **Сцены.** NPC в пределах слышимости слышат разговор и запоминают его; если назвать кого-то по имени («Труди, …»), ответит он; упомянутый свидетель может вмешаться; NPC могут перекинуться парой реплик между собой.
+- **NPC заговаривают первыми.** Тот, кто рядом и видит вас, может начать разговор: о только что случившемся убийстве, о вынутом оружии, о слухах про вас, после долгой разлуки или при первой встрече (`initiative:` в `config.yaml`, `LookAroundSeconds` в `FNVAI.ini`).
+- **Память.** Каждый NPC помнит недавние реплики с вами, а старые хранит как короткую выжимку — для каждого персонажа игрока отдельно и между перезапусками. Загрузка более раннего сохранения стирает то, что было после него.
+- **Слухи.** Угрозы, сделки, преступления и услуги расходятся по игровому времени: к фракциям свидетелей и людям в той же местности; о крупных побоищах узнаёт всё Мохаве.
+- **Мир глазами игры.** NPC знают вашу репутацию и преступления против их фракций, в каких ваших квестах они участвуют, как вы выглядите (раны, радиация, хромота; спутники замечают жажду, голод и химию и могут подлечить), и каково им самим в бою.
+- **Голоса** (`tts.engine`):
+  - `xtts` / `xtts_server` — XTTS-v2 клонирует озвучку самой игры (Coqui Public Model License, только некоммерческое использование; включается через `tts.accept_coqui_license`);
+  - `qwen` / `qwen_server` — Qwen3-TTS, более живые клоны по одной реплике из игры и её тексту, внутри компаньона или через QwenTTS Adapter;
+  - `silero` — русский с правильными ударениями и «ё», хорошо работает на CPU;
+  - `edge` — онлайн-голоса Microsoft Edge, бесплатно, без ключа;
+  - `openai_compatible` — любой сервер `/v1/audio/speech` (OpenAI, Kokoro-FastAPI, LocalAI…);
+  - `elevenlabs` — голоса из вашей библиотеки или клоны голосов игры.
+
+  Ударения в русском берутся из `lore/stress.txt` и, по желанию, из RUAccent. Голоса звучат в игре от говорящего NPC (`tts.output: game`) или через звуковой выход компьютера.
+- **Зрение.** Кадр в момент нажатия рации описывает модель зрения, пока вы говорите; точное снаряжение сообщает сама игра.
+- **Действия.** Идти следом, остановиться, атаковать, открыть торговлю, дать или забрать крышки, продать или отдать предметы из `goods:` NPC, плюс свои действия из [lore/actions.yaml](companion/lore/actions.yaml), собранные из тех же безопасных шагов.
+- **Модели по ролям** (`dialogue`, `actions`, `lore`, `vision`), у каждой — ротация и резервные слоты; провайдеры встроенные (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, локальный LM Studio / Ollama / llama.cpp) или свои. Готовые пресеты — в [companion/presets/](companion/presets/).
+- **Панель настроек** на http://127.0.0.1:8766 (см. ниже).
+
+### Требования
+
+- Windows, Fallout: New Vegas с установленным [xNVSE](https://github.com/xNVSE/NVSE).
+- Python 3.11–3.14 (рекомендуется 3.12).
+- Желательна видеокарта NVIDIA (Whisper и клонирование голосов); без неё работает с меньшей моделью Whisper и `silero`, `edge` или облачным TTS.
+- Языковая модель: API-ключ облачного провайдера или локальный OpenAI-совместимый сервер.
+- Для сборки плагина: Visual Studio 2022 (или Build Tools) с компонентом C++, CMake.
+
+### Сборка плагина
+
+Исходники xNVSE 6.4.8 кладутся в `plugin/external/xNVSE`:
+
+```sh
+git clone --depth 1 --branch 6.4.8 https://github.com/xNVSE/NVSE.git plugin/external/xNVSE
+cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A Win32 -DFNV_DIR="D:/Game/FNVEE"
+cmake --build plugin/build --config Release
+cmake --install plugin/build --config Release   # копирует FNVAI.dll (+ FNVAI.ini при первой установке) в Data\NVSE\Plugins
+```
+
+`FNV_DIR` — папка игры (по умолчанию `D:/Game/FNVEE`). Настройки плагина (клавиша рации, порт, радиус сканирования, кодовая страница) — в [FNVAI.ini](plugin/dist/FNVAI.ini). Для русской локализации `CodePage=1251`, для английской и западных — `1252`.
+
+### Запуск компаньона
+
+```sh
+cd companion
+python -m venv .venv                          # Python 3.11–3.14; рекомендуется 3.12
+.venv\Scripts\pip install -r requirements.txt
+copy config.example.yaml config.yaml
+.venv\Scripts\python -m fnvai                 # --mock / --no-voice / --no-tts / --no-vision отключают части
+```
+
+[requirements.txt](companion/requirements.txt) ставит пакет из [pyproject.toml](companion/pyproject.toml) с дополнением `dev` и берёт torch/torchaudio из CUDA 12.8-индекса PyTorch (на PyPI для Windows есть только CPU-сборки). Необязательные дополнения: `edge` (голоса Edge), `qwen` (Qwen3-TTS; сначала удалите обычный `qwen-tts`), `stress` (RUAccent), `all` (все три). Ставятся так: `.venv\Scripts\pip install -e ".[all]"`.
+
+Затем откройте http://127.0.0.1:8766, выберите пресет моделей (или задайте `models.default`) и введите API-ключ на странице провайдеров. Ключи хранятся в `keys.yaml` (не коммитится и не попадает в пресеты); подойдёт и переменная окружения, указанная в `api_key_env`. Все параметры описаны в [config.example.yaml](companion/config.example.yaml).
+
+### Панель настроек
+
+Пока компаньон запущен, на http://127.0.0.1:8766 (только с localhost) есть:
+
+- статус и лог;
+- **провайдеры** (адрес и ключ один раз, с кнопкой проверки) и **модели по ролям** со слотами ротации и пресетами;
+- настройки голоса, разговора, инициативы NPC, слухов и памяти — по возможности применяются без перезапуска;
+- **персонажи**: запись лора каждого NPC, редактируемая по полям (комментарии в файле сохраняются), переписывание или черновик от модели `lore`; образец голоса и тестовая фраза; что NPC помнит о вас; что о нём знает игра;
+- **библиотека знаний**: правка, проверка, заготовки из файлов игры, применение без перезапуска.
+
+Сохранение настроек перезаписывает `config.yaml`; предыдущий файл остаётся как `config.yaml.bak` (комментарии в нём не сохраняются).
+
+### Проверка в игре
+
+1. Запустите компаньон, затем игру, загрузите сохранение. Дождитесь в логе компаньона `speech recognition ready` и `ready` от голосового движка.
+2. **Голосом:** зажмите `B` рядом с NPC, скажите, отпустите. Если под прицелом никого нет, ответит ближайший NPC, смотрящий на вас (или последний собеседник).
+3. **Текстом:** откройте консоль и введите `AISay "Hello"` (консоль не принимает кириллицу — для русского используйте голос).
+4. Ответы появляются в уведомлении в углу экрана и озвучиваются; `FNVAI.log` в папке игры показывает, что сделал плагин.
+
+### Инструменты и тесты
+
+Без игры, в `companion\tools`:
+
+| Инструмент | Что проверяет |
+|---|---|
+| `fake_game.py` | связку: притворяется плагином |
+| `llm_check.py` | качество диалогов; `--list` показывает модели сервера |
+| `tts_check.py` | голоса NPC; `--engine` сравнивает движки |
+| `action_check.py` | выбор действий |
+| `lore_check.py` | библиотеку знаний по файлам игры |
+| `lore_stub.py` | заготовки записей лора для NPC из файлов игры |
+
+Юнит-тесты: `.venv\Scripts\python -m pytest`.
+
+### Структура проекта
+
+```
+plugin/              плагин xNVSE (C++): src/, dist/FNVAI.ini, CMakeLists.txt
+companion/
+├─ fnvai/            пакет компаньона (fnvai/web/ — панель настроек)
+├─ lore/             мир, фракции, районы, биографии NPC, действия, ударения
+├─ presets/          встроенные пресеты моделей (ваши — в presets/mine/)
+├─ tools/            проверки и помощники для лора
+├─ tests/            тесты pytest
+└─ config.example.yaml
+docs/                формат лора и заметки о мире игры
+```
+
+### Приватность
+
+Микрофон пишет только пока зажата клавиша (0,3 с предзаписи в памяти). Зрение захватывает только окно игры, только в момент нажатия рации, и никогда не сохраняет кадры на диск. Ничего не покидает компьютер, если только модель в `models:` не указывает на облачный сервер или `tts.engine` — облачный сервис (`edge`, облачный `openai_compatible`, `elevenlabs`: им уходят реплики NPC; `elevenlabs` с `clone_game_voices` получает ещё и фрагменты озвучки игры).
+
+### Лицензии
+
+Веса XTTS-v2 распространяются по Coqui Public Model License, модели Silero — по CC BY-NC-SA 4.0: обе только для некоммерческого использования. Ресурсы игры (озвучка, мастер-файлы) читаются из вашей установки и не распространяются.
