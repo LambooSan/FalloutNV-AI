@@ -1,5 +1,7 @@
-# FNVAI
 
+
+![alt text](img/Logo.png "Title")
+# FNVAI
 **[English](#english) · [Русский](#русский)**
 
 ---
