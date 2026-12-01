@@ -1,5 +1,7 @@
 #include "GameContext.h"
 
+#include "Coop.h"
+
 #include "GameAPI.h"
 #include "GameData.h"
 #include "GameForms.h"
@@ -779,6 +781,11 @@ namespace fnvai
 		// The player's party: what medicine, food and drink they carry, to patch the player up with.
 		if (result["teammate"].get<bool>() || result["follows_player"].get<bool>())
 			result["aid"] = AidCarried(ref, 10);
+
+		// In a friend's co-op game an actor the host's game made is a local copy under another id: the
+		// companion talks about the host's one, which every player's game knows.
+		if (const UInt32 hostRef = coop::HostRefOf(ref->refID); hostRef != ref->refID)
+			result["host_ref"] = hostRef;
 
 		if (isNpc)
 		{

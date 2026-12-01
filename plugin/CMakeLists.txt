@@ -36,6 +36,7 @@ add_library(FNVAI SHARED
     src/main.cpp
     src/Audio.cpp
     src/Bridge.cpp
+    src/Coop.cpp
     src/GameContext.cpp
     src/exports.def
     ${XNVSE_GAME_SOURCES}

@@ -467,3 +467,17 @@ def test_an_item_handed_over_without_its_name_is_the_one_talked_of():
     assert [g.name for g in GameSession._carried(session, inventory, sunny, "Курьер")] == ["Вермишель"]
     lines[-1] = "Курьер: Как я могу её съесть?"  # not handed over: nothing to take
     assert GameSession._carried(session, inventory, sunny, "Курьер") == []
+
+
+def test_co_op_state_follows_the_session_and_an_old_plugin_hello():
+    from fnvai.server import GameSession
+
+    session = GameSession(Runtime(Config(), Dialogue(MockModel(), history_turns=8)), writer=None)
+    session._on_coop(None)  # a plugin from before co-op support says nothing
+    assert session.coop == {"loaded": False}
+    session._on_coop(True)  # one that only knew NVCoop.dll was there
+    assert session.coop == {"loaded": True}
+    hosting = {"loaded": True, "api": True, "role": "host", "me": 0,
+               "players": [{"id": 0, "name": "Курьер"}, {"id": 1, "name": "Друг"}]}
+    session._on_coop(hosting)
+    assert session.coop["role"] == "host" and len(session.coop["players"]) == 2

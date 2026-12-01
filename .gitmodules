@@ -1,4 +1,4 @@
 [submodule "NewVegasCoop-FNAI"]
 	path = NewVegasCoop-FNAI
-	url = https://github.com/LambooSan/NewVegasCoop-FNAI.git+
-	branch = develop
+	url = https://github.com/LambooSan/NewVegasCoop-FNAI.git
+	branch = main

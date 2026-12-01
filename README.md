@@ -53,6 +53,10 @@ The mod has two parts that talk over `127.0.0.1:8765` using newline-delimited JS
 - A language model: an API key for a cloud provider, or a local OpenAI-compatible server.
 - To build the plugin: Visual Studio 2022 (or Build Tools) with the C++ workload, CMake.
 
+> **Load and cost.** Every NPC line is one or more language-model calls (the reply, the action choice, sometimes a rumour or memory summary), plus speech recognition and voice synthesis. With a cloud provider that is paid per request; with a local model it keeps your GPU busy while NPCs talk. NPCs speaking up on their own (`initiative:` in `config.yaml`, `LookAroundSeconds` in `FNVAI.ini`) adds calls even when you are silent: lower or turn it off to save tokens or GPU time. The `openrouter-cheap` preset and a smaller Whisper model are the lightest setup.
+>
+> **With New Vegas Co-op** ([NewVegasCoop](https://github.com/Zyrcxies/NewVegasCoop)): both mods load together; co-op doesn't need FNVAI. The fork in [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) adds a small read-only API ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)) through which FNVAI learns who hosts, who is in the session, and which host NPC a friend's copy stands for (the official build works too, without that). For now only the host should use FNVAI: on a friend's machine NPCs are copies the host's game moves, so their actions don't take.
+
 ### Building the plugin
 
 xNVSE 6.4.8 sources go in `plugin/external/xNVSE`:
@@ -188,6 +192,10 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
 - Желательна видеокарта NVIDIA (Whisper и клонирование голосов); без неё работает с меньшей моделью Whisper и `silero`, `edge` или облачным TTS.
 - Языковая модель: API-ключ облачного провайдера или локальный OpenAI-совместимый сервер.
 - Для сборки плагина: Visual Studio 2022 (или Build Tools) с компонентом C++, CMake.
+
+> **Нагрузка и стоимость.** Каждая реплика NPC — это один или несколько запросов к языковой модели (ответ, выбор действия, иногда слух или сводка памяти), плюс распознавание речи и синтез голоса. У облачного провайдера каждый запрос платный; локальная модель держит видеокарту занятой, пока NPC говорят. NPC, заговаривающие сами (`initiative:` в `config.yaml`, `LookAroundSeconds` в `FNVAI.ini`), добавляют запросы, даже когда вы молчите: уменьшите или отключите, чтобы сэкономить токены или GPU. Самая лёгкая конфигурация — пресет `openrouter-cheap` и меньшая модель Whisper.
+>
+> **С New Vegas Co-op** ([NewVegasCoop](https://github.com/Zyrcxies/NewVegasCoop)): оба мода грузятся вместе; коопу FNVAI не нужен. Форк в [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) добавляет небольшой API только для чтения ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)), через который FNVAI узнаёт, кто хост, кто в сессии и какому NPC хоста соответствует копия у друга (с официальной сборкой тоже работает, но без этого). Пока FNVAI стоит использовать только хосту: у друга NPC — копии, которые двигает игра хоста, поэтому их действия не закрепляются.
 
 ### Сборка плагина
 

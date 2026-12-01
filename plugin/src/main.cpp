@@ -6,6 +6,7 @@
 
 #include "Audio.h"
 #include "Bridge.h"
+#include "Coop.h"
 #include "GameContext.h"
 
 #include "CommandTable.h"
@@ -18,6 +19,7 @@
 #include "PluginAPI.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -36,9 +38,11 @@ namespace
 	constexpr UInt32 kPluginVersion = 1;
 	constexpr int kProtocolVersion = 1;
 
-	// Development opcode range from the xNVSE example. A real range must be
-	// requested from the xNVSE team before the first public release.
-	constexpr UInt32 kOpcodeBase = 0x2000;
+	// Where our script commands (AISay) are registered. Not the xNVSE example's shared 0x2000:
+	// New Vegas Co-op registers its "Coop" command there, and two commands on one opcode break one
+	// of them. A real range must still be requested from the xNVSE team before a public release;
+	// until then [Plugin] OpcodeBase in FNVAI.ini moves it if another plugin uses this one.
+	UInt32 g_opcodeBase = 0x3F80;
 
 	PluginHandle g_pluginHandle = kPluginHandle_Invalid;
 	NVSEMessagingInterface* g_messaging = nullptr;
@@ -91,9 +95,15 @@ namespace
 			static_cast<int>(g_scanRadius), ini.c_str()));
 		g_lookAroundMs = GetPrivateProfileIntA("Conversation", "LookAroundSeconds",
 			static_cast<int>(g_lookAroundMs / 1000), ini.c_str()) * 1000ULL;
+		char opcode[16];
+		GetPrivateProfileStringA("Plugin", "OpcodeBase", "", opcode, sizeof(opcode), ini.c_str());
+		if (const unsigned long base = std::strtoul(opcode, nullptr, 0); base >= 0x2000 && base <= 0x7FFF)
+			g_opcodeBase = base;  // "0x3F80" or decimal; below 0x2000 is the game's and xNVSE's own
+		else if (opcode[0])
+			_WARNING("ignoring OpcodeBase=%s (want 0x2000-0x7FFF)", opcode);
 
-		_MESSAGE("settings: %s, companion at %s:%u, push-to-talk key %u",
-			ini.c_str(), g_host.c_str(), g_port, g_pushToTalkKey);
+		_MESSAGE("settings: %s, companion at %s:%u, push-to-talk key %u, opcodes from %04X",
+			ini.c_str(), g_host.c_str(), g_port, g_pushToTalkKey, g_opcodeBase);
 	}
 
 	// The game window, so the companion can capture exactly that area for NPC vision.
@@ -1133,6 +1143,25 @@ namespace
 
 	// Every few seconds while the player just walks around: who is near, so the companion can let one
 	// of them start a conversation (initiative.py). Not in menus, dialogue or while push-to-talk is held.
+	// A co-op session starts, ends, or someone joins or leaves well after the hello: tell the companion,
+	// and tell it again after reconnecting (it forgets with the connection). Checked about once a second.
+	ULONGLONG g_coopCheckedAt = 0;
+	bool g_coopWasConnected = false;
+
+	void PollCoop()
+	{
+		const bool connected = g_bridge.IsConnected();
+		const bool reconnected = connected && !g_coopWasConnected;
+		g_coopWasConnected = connected;
+		const ULONGLONG now = GetTickCount64();
+		if (!connected || (!reconnected && now - g_coopCheckedAt < 1000))
+			return;
+		g_coopCheckedAt = now;
+		fnvai::json state = fnvai::coop::Changed(reconnected);
+		if (!state.is_null())
+			g_bridge.Send({{"type", "coop"}, {"state", std::move(state)}});
+	}
+
 	void LookAround()
 	{
 		const ULONGLONG now = GetTickCount64();
@@ -1262,6 +1291,7 @@ namespace
 		{
 		case NVSEMessagingInterface::kMessage_DeferredInit:
 			// Game data is loaded now, so localized names can be read.
+			fnvai::coop::Init();
 			g_bridge.SetHello({
 				{"type", "hello"},
 				{"protocol", kProtocolVersion},
@@ -1269,6 +1299,8 @@ namespace
 				{"language_probe", fnvai::LanguageProbe()},
 				{"data_dir", DataDirUtf8()},
 				{"audio", g_audioReady},  // can play NPC voices in the game itself
+				// New Vegas Co-op (all plugins are loaded by now). Its session starts later: see PollCoop.
+				{"coop", fnvai::coop::State()},
 			});
 			g_bridge.Start(g_host, g_port);
 			break;
@@ -1289,6 +1321,7 @@ namespace
 			KeepFollowersFollowing();
 			LetSleepersSleep();
 			LookAround();
+			PollCoop();
 			break;
 		case NVSEMessagingInterface::kMessage_ExitGame:
 			g_bridge.Stop();
@@ -1393,7 +1426,8 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 		g_serialization->SetNewGameCallback(g_pluginHandle, NewGameNoFollowers);
 	}
 
-	nvse->SetOpcodeBase(kOpcodeBase);
-	/*2000*/ nvse->RegisterCommand(&kCommandInfo_AISay);
+	nvse->SetOpcodeBase(g_opcodeBase);
+	/*+0*/ if (!nvse->RegisterCommand(&kCommandInfo_AISay))
+		_ERROR("AISay could not be registered at %04X: change [Plugin] OpcodeBase in FNVAI.ini", g_opcodeBase);
 	return true;
 }

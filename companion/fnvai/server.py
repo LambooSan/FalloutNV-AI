@@ -145,6 +145,7 @@ class GameSession:
     def __init__(self, runtime: Runtime, writer: asyncio.StreamWriter):
         self._runtime = runtime  # the parts below are read from it: saving config.yaml may swap them
         self._probe: dict | None = None  # the game's language probe, from its hello
+        self.coop: dict = {}  # New Vegas Co-op in this game: see _on_coop
         self._generic: frozenset[str] = frozenset()  # names many NPCs share: "Житель Гудспрингс"
         self._quests_before = None  # the last quest report, to see what moved on with companions around
         self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
@@ -237,8 +238,26 @@ class GameSession:
             self._on_exchange_done(message)
         elif kind == "look_around":
             await self._on_look_around(message)
+        elif kind == "coop":
+            self._on_coop(message.get("state"))
         else:
             log.warning("unknown message type: %r", kind)
+
+    def _on_coop(self, state) -> None:
+        """New Vegas Co-op in this game, from the hello and whenever its session changes:
+        {"loaded", "api", "role": "none" | "host" | "friend", "me", "players": [{"id", "name"}]}."""
+        state = state if isinstance(state, dict) else {"loaded": bool(state)}
+        before, self.coop = self.coop, state
+        if not state.get("loaded") or state == before:
+            return
+        if not state.get("api"):
+            if not before:
+                log.warning("New Vegas Co-op is loaded without the API FNVAI needs (the official build, or an "
+                            "older fork): in a session only the host should talk to NPCs, a friend's NPCs are "
+                            "copies the host's game moves")
+            return
+        players = ", ".join(f"{p.get('name')} ({p.get('id')})" for p in state.get("players") or [])
+        log.info("co-op: %s%s", state.get("role"), f", players: {players}" if players else "")
 
     async def notice(self, key: str, **values) -> None:
         texts = NOTICES[key]
@@ -252,6 +271,7 @@ class GameSession:
         self.language = detect_language(probe, self._config.language)
         log.info("game connected: plugin v%s, language %s (probe %s)",
                  message.get("plugin_version"), self.language, probe)
+        self._on_coop(message.get("coop"))
         if self._status is not None:
             self._status.game_connected(message, self.language)
 
