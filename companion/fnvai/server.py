@@ -24,7 +24,7 @@ from .language import detect_language
 from .llm import describe_failure, log_failure
 from .lore import CustomAction, parse_quest_states
 from .npcs import Catalog
-from .party import Chorus, Nearby, host_ref, run_shared, world_of
+from .party import Chorus, Nearby, host_ref, run_shared, split_players, world_of
 from .condition import travels_with_player
 from .memory import QuestNews
 from .quests import QuestBook, changes
@@ -268,10 +268,11 @@ class GameSession:
         return found
 
     def _world(self, message: dict) -> None:
-        """In a friend's co-op game the world is the host's: NPCs keep one memory of everyone who spoke
-        to them, filed under the host's character, and the friend's loading a save rewinds nothing."""
+        """In co-op the world is the host's: NPCs keep one memory of everyone who spoke to them, filed under
+        the host's character, and a friend's loading a save rewinds nothing. Marked on the host's own player
+        too: the world's memory then holds others' lines, not only theirs (Dialogue.acquaintance)."""
         player = message.get("player")
-        if not isinstance(player, dict) or self.coop.get("role") != "friend":
+        if not isinstance(player, dict) or self.coop.get("role") not in ("host", "friend") or not self.coop.get("api"):
             return
         host = next((p.get("name") for p in self.coop.get("players") or [] if p.get("id") == 0), None)
         if host:
@@ -293,6 +294,8 @@ class GameSession:
 
     async def handle(self, message: dict) -> None:
         kind = message.get("type")
+        # Other co-op players' characters are people, not NPCs: out of the actors before anything reads them.
+        split_players(message, self.coop, self._config.conversation.hearing_radius)
         self._world(message)
         self._reconcile_escorts(message)
         if kind == "game_loaded":

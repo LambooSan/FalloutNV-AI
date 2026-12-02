@@ -104,6 +104,15 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         f"You are currently {_describe_location(npc.get('location'))}.",
         f"You are talking face to face with {player_name}.",
     ]
+    fellows = [f for f in (player or {}).get("fellows") or [] if f and f != player_name]
+    if fellows:
+        # Co-op: other players stand here too, each a person in their own right; whose line is whose is in
+        # its label, as with anyone else ("[Друг, to you] ...").
+        names = ", ".join(fellows[:-1]) + f" and {fellows[-1]}" if len(fellows) > 1 else fellows[0]
+        lines.append(f"{names} {'are' if len(fellows) > 1 else 'is'} here too, travelling together with "
+                     f"{player_name}: {'each is a person' if len(fellows) > 1 else 'a person'} in their own right, "
+                     "not one of your people. Lines marked [Name, to you] tell you which of them said what: answer "
+                     "the one who spoke to you just now, and don't mix up what each of them said or did.")
     when = describe_time(player, bool((npc.get("location") or {}).get("interior")))
     if when:
         lines.append(when)

@@ -30,4 +30,8 @@ namespace fnvai::coop
 	// The actor standing for co-op player `id` in this game (their stand-in; 0x14 for this player).
 	// 0: not here, or a co-op build without API v2.
 	std::uint32_t PlayerRefOf(std::uint8_t id);
+
+	// The co-op player `ref` stands in for in this game (another player's character as co-op shows it),
+	// or -1 for anyone else: a person the companion must not take for an NPC.
+	int PlayerIdOfRef(std::uint32_t ref);
 }

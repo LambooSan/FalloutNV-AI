@@ -267,7 +267,13 @@ class Dialogue:
         context = self.context_for(npc, language, quests)
         rumors = []
         if self.rumors is not None:
-            rumors = self.rumors.known_by(npc, _name(player, "Courier"), game_hours(player), context.regions)
+            # What they heard of whoever stands before them: in co-op, each of the group here (their names
+            # are in the rumours themselves), the one speaking first.
+            for someone in [_name(player, "Courier")] + list((player or {}).get("fellows") or []):
+                for heard in self.rumors.known_by(npc, someone, game_hours(player), context.regions):
+                    if heard not in rumors:
+                        rumors.append(heard)
+            rumors = rumors[:self.rumors.config.max_known * 2 if (player or {}).get("fellows") else None]
         bodies, died, gone = [], [], []
         if around is not None:
             bodies = _counted([b.get("name") or "someone" for b in around.bodies])
@@ -343,11 +349,15 @@ class Dialogue:
         return answer
 
     def acquaintance(self, npc: dict, player: dict | None) -> Acquaintance:
-        """Whether `npc` ever talked with the player or heard them, and when last (game hours)."""
+        """Whether `npc` ever talked with the player or heard them, and when last (game hours). In co-op the
+        world's memory holds every player's lines: only this player's own count (theirs, or said to them)."""
         self._now(player, self._language)
-        me = npc["ref_id"]
-        lines = [h for h in self.memory.lines(me) if h.speaker_ref in (me, PLAYER_REF)]
-        met = bool(lines or self.memory.gists(me))
+        me, name = npc["ref_id"], _name(player, "Courier")
+        lines = [h for h in self.memory.lines(me)
+                 if (h.speaker_ref == PLAYER_REF and h.speaker == name) or (h.speaker_ref == me and h.addressee == name)]
+        gists = self.memory.gists(me)
+        alone = not (player or {}).get("world")  # their own world: every gist is about them
+        met = bool(lines) or (bool(gists) if alone else any(name in g for g in gists))
         hours = [h.hours for h in lines if h.hours is not None]
         return Acquaintance(met, max(hours) if hours else None)
 

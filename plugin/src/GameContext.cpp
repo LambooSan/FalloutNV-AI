@@ -795,6 +795,9 @@ namespace fnvai
 		// companion talks about the host's one, which every player's game knows.
 		if (const UInt32 hostRef = coop::HostRefOf(ref->refID); hostRef != ref->refID)
 			result["host_ref"] = hostRef;
+		// Another co-op player's character, as co-op shows them here: a person, not an NPC.
+		if (const int player = coop::PlayerIdOfRef(ref->refID); player >= 0)
+			result["coop_player"] = player;
 		if (g_escortOf)
 		{
 			const char* escort = g_escortOf(ref->refID);

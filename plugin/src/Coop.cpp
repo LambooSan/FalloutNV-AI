@@ -99,4 +99,16 @@ namespace fnvai::coop
 	{
 		return HasPlayerRefs() ? g_api->PlayerRefOf(id) : 0;
 	}
+
+	int PlayerIdOfRef(std::uint32_t ref)
+	{
+		if (!HasPlayerRefs() || !ref || g_api->Role() == NVCoopRole_None)
+			return -1;
+		std::uint8_t ids[16];
+		const std::uint32_t count = g_api->Players(ids, sizeof(ids));
+		for (std::uint32_t i = 0; i < count && i < sizeof(ids); ++i)
+			if (ids[i] != g_api->MyPlayerId() && g_api->PlayerRefOf(ids[i]) == ref)
+				return ids[i];
+		return -1;
+	}
 }

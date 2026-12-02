@@ -44,6 +44,7 @@ A **world** is one co-op session, named by its host (`party.world_of`); a game o
 | What | How | Code |
 |---|---|---|
 | Memory | NPCs remember into the world (the host's character), with who said each line | `GameSession._world`, `Dialogue._now` |
+| Other players | another player's character in your game (co-op's stand-in, `coop_player` on the actor) is a person, never an NPC: taken out of the actors before anything reads them; those within earshot are the player's `fellows` in the prompt, rumours about them count too, and "have we met" goes by each player's own lines | `party.split_players`, `prompts.build_system_prompt`, `Dialogue.acquaintance` |
 | Hearing | an NPC's reply goes to every player who reported that NPC within `conversation.hearing_radius` in the last 15 s: subtitles, and the voice (made once) at their copy of the NPC | `party.Nearby`, `party.Chorus`, `GameSession._deliver` |
 | Turns | an NPC talks with one player at a time; another's line waits up to a minute. Only in co-op: a player alone never waits | `party.Floor`, `GameSession._answer` |
 | Speaking first | an NPC who just spoke doesn't open a conversation in another player's game for a minute | `GameSession._on_look_around` |
@@ -86,7 +87,7 @@ Newline-delimited JSON over TCP, one UTF-8 object per line, both ways; lines up 
 | `action_result` | `ref_id`, `action`, `ok`, `reason` (+ `step_id`, `count`) | after each NPC action step |
 | `barter_done` / `exchange_done` | `ref_id`, what changed hands | the game's barter / container screen closed |
 
-An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `distance`, `location`, `factions`, combat and health state, `teammate`, `follows_player`, `escort` (`follow` / `stay` / `sleep` / null: the plugin's own package on them, the world's word), and in a friend's co-op game `host_ref`.
+An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `distance`, `location`, `factions`, combat and health state, `teammate`, `follows_player`, `escort` (`follow` / `stay` / `sleep` / null: the plugin's own package on them, the world's word), in a friend's co-op game `host_ref`, and on another co-op player's stand-in `coop_player` (their id; optional, older plugins don't send it).
 
 ### Companion → plugin
 

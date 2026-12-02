@@ -223,7 +223,7 @@ def test_in_a_friends_game_npcs_remember_into_the_hosts_world():
     host._on_coop({**FRIEND, "role": "host", "me": 0})
     message = {"type": "player_say", "player": {"name": "Курьер"}}
     host._world(message)
-    assert "world" not in message["player"]
+    assert message["player"]["world"] == "Курьер"  # the host's own world, the same one
 
 
 async def test_a_friend_loading_the_hosts_save_rewinds_nothing():

@@ -246,3 +246,36 @@ class Errands:
         future = self._waiting.get(result.get("step_id"))
         if future is not None and not future.done():
             future.set_result(result)
+
+
+# --- Other players ---------------------------------------------------------------------------------
+# In a co-op game the other players' characters are actors too (co-op's stand-ins). The plugin marks them
+# ("coop_player": their id). They are people, not NPCs: never a target, a witness, a body or a companion,
+# but the NPC knows who of the group is here and calls them by name.
+
+def split_players(message: dict, coop: dict, earshot: float | None = None) -> list[dict]:
+    """Takes the other players out of `message`'s actors (nearby, npc) and returns them: [{"id", "name",
+    "distance"}], named as co-op names them. The names of those within `earshot` go on the player too, as
+    "fellows": who of the group hears the conversation."""
+    names = {p.get("id"): p.get("name") for p in coop.get("players") or []}
+    here: dict[int, dict] = {}
+
+    def player_of(actor) -> dict | None:
+        if not isinstance(actor, dict) or not isinstance(actor.get("coop_player"), int):
+            return None
+        pid = actor["coop_player"]
+        found = here.setdefault(pid, {"id": pid, "name": names.get(pid) or actor.get("name") or f"player {pid}"})
+        if isinstance(actor.get("distance"), (int, float)):  # the same one twice (looked at, and nearby): closest
+            found["distance"] = min(actor["distance"], found.get("distance", actor["distance"]))
+        return found
+
+    nearby = message.get("nearby")
+    if isinstance(nearby, list):
+        message["nearby"] = [a for a in nearby if player_of(a) is None]
+    if player_of(message.get("npc")) is not None:
+        message["npc"] = None  # looking at a friend: whoever answers, it's an NPC (the companion picks)
+    players = sorted(here.values(), key=lambda p: p.get("distance", 0))
+    if players and isinstance(message.get("player"), dict):
+        message["player"]["fellows"] = [p["name"] for p in players
+                                         if earshot is None or p.get("distance", 0) <= earshot]
+    return players
