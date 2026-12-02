@@ -49,10 +49,15 @@ def _client_rect_on_screen(hwnd: int) -> tuple[int, int, int, int] | None:
 class FrameGrabber:
     """Grabs the game window's area from whichever monitor shows it."""
 
+    MISSES_BEFORE_PAUSE = 3  # grabs in a row without a frame before capture is paused
+    PAUSE_SECONDS = 60.0     # ...for this long: each try costs a second, and nothing has changed meanwhile
+
     def __init__(self):
         # dxcam objects are COM-bound: keep every call on one thread.
         self._thread = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="frame-grabber")
         self._cameras: dict[int, object] = {}
+        self._misses = 0              # grabs in a row that got no frame
+        self._paused_until = 0.0      # time.monotonic() before which no grab is tried
         try:  # window coordinates in real pixels, not DPI-scaled ones
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except (AttributeError, OSError):
@@ -68,7 +73,24 @@ class FrameGrabber:
                 self._cameras[index] = None
         return self._cameras[index]
 
-    def _grab_frame(self, index: int, region: tuple[int, int, int, int]):
+    def _no_frame(self, whole_screen: bool) -> None:
+        """No frame came. A game filling its screen in exclusive fullscreen sends frames straight to the
+        monitor, past the desktop: Desktop Duplication (or any other capture) never sees one."""
+        self._misses += 1
+        if self._misses == 1:
+            if whole_screen:
+                log.warning("no frames from the game: it seems to run in exclusive fullscreen, which screen capture "
+                            "can't see, so NPCs see nothing. With DXVK (d3d9.dll and dxvk.conf next to the game's "
+                            "exe) set dxvk.allowFse = False in dxvk.conf; otherwise play in a borderless window")
+            else:
+                log.warning("no new frame from the game window in 1s (paused, minimized or covered?)")
+        if self._misses >= self.MISSES_BEFORE_PAUSE:
+            self._paused_until = time.monotonic() + self.PAUSE_SECONDS
+            if self._misses == self.MISSES_BEFORE_PAUSE:
+                log.warning("vision: no frame %d times in a row; trying again every %d s", self._misses,
+                            int(self.PAUSE_SECONDS))
+
+    def _grab_frame(self, index: int, region: tuple[int, int, int, int], whole_screen: bool = False):
         """A BGRA frame, or None. Fullscreen switches can leave Desktop Duplication in a broken state
         (DXGI_ERROR_ACCESS_LOST, then DXGI_ERROR_INVALID_CALL): the camera is then rebuilt once."""
         for attempt in range(2):
@@ -79,9 +101,12 @@ class FrameGrabber:
                 for _ in range(50):  # None means "no new frame since last grab": a running game draws constantly
                     frame = camera.grab(region=region)
                     if frame is not None:
+                        if self._misses:
+                            log.info("vision: frames from the game again")
+                        self._misses = 0
                         return frame
                     time.sleep(0.02)
-                log.warning("no new frame from the game window in 1s (paused, minimized or covered?)")
+                self._no_frame(whole_screen)
                 return None
             except Exception as error:
                 log.warning("screen capture failed (%s), %s", error.__class__.__name__,
@@ -96,6 +121,8 @@ class FrameGrabber:
     def _grab(self, hwnd: int):
         from PIL import Image
 
+        if time.monotonic() < self._paused_until:
+            return None  # no frame lately (see _no_frame): not another second spent on this reply
         window = _client_rect_on_screen(hwnd)
         if window is None:
             log.warning("game window not found or minimized; no frame for vision")
@@ -110,7 +137,8 @@ class FrameGrabber:
                 continue
             region = (max(window[0] - desk.left, 0), max(window[1] - desk.top, 0),
                       min(window[2] - desk.left, desk.right - desk.left), min(window[3] - desk.top, desk.bottom - desk.top))
-            frame = self._grab_frame(index, region)
+            whole_screen = region == (0, 0, desk.right - desk.left, desk.bottom - desk.top)
+            frame = self._grab_frame(index, region, whole_screen)
             if frame is None:
                 return None
             rgb = np.ascontiguousarray(frame[..., 2::-1])  # BGRA -> RGB

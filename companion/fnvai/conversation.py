@@ -152,6 +152,11 @@ def build_scene(message: dict, text: str, config: ConversationConfig, can_talk,
         target = next((a for a in talkers if a["ref_id"] == partner_ref
                        and a.get("distance", 1e9) <= config.hearing_radius), None)
     if target is None:
+        # Someone attacking the player is busy with them: "Stop!" shouted in a fight is for them, though
+        # they may be running off or have their back turned (the game's line of sight says they can't see).
+        target = next((a for a in talkers if a.get("fighting_player")
+                       and a.get("distance", 1e9) <= config.hearing_radius), None)
+    if target is None:
         # The game's line-of-sight check includes the NPC's field of view: someone right next to the
         # player with their back turned "can't see" them, yet would obviously hear and answer.
         candidates = [a for a in talkers if a.get("distance", 1e9) <= config.close_radius

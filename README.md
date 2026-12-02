@@ -42,7 +42,7 @@ Who owns which data (the game owns the world, the companion NPCs' minds, each pl
   - `elevenlabs`: your voice library, or clones of the game's voices.
 
   Russian stress marks come from `lore/stress.txt` and, optionally, RUAccent. Voices play inside the game from the speaking NPC (`tts.output: game`) or through the PC's sound output.
-- **Vision.** The frame at push-to-talk is described by a vision model while you speak; exact equipment comes from the game.
+- **Vision.** The frame at push-to-talk is described by a vision model while you speak; exact equipment comes from the game. Screen capture can't see exclusive fullscreen: with DXVK (`d3d9.dll` + `dxvk.conf` next to the game, as in many mod lists) set `dxvk.allowFse = False`, or play in a borderless window.
 - **Actions.** Follow, stop, attack, open trade, give or take caps, sell or give items listed in the NPC's `goods:`, plus custom actions from [lore/actions.yaml](companion/lore/actions.yaml) built from the same safe steps.
 - **Models by role** (`dialogue`, `actions`, `lore`, `vision`), each with rotation and backup slots, from built-in providers (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, a local LM Studio / Ollama / llama.cpp server) or your own. Ready-made presets are in [companion/presets/](companion/presets/).
 - **Settings panel** at http://127.0.0.1:8766 (see below).
@@ -231,7 +231,7 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
   - `elevenlabs` — голоса из вашей библиотеки или клоны голосов игры.
 
   Ударения в русском берутся из `lore/stress.txt` и, по желанию, из RUAccent. Голоса звучат в игре от говорящего NPC (`tts.output: game`) или через звуковой выход компьютера.
-- **Зрение.** Кадр в момент нажатия рации описывает модель зрения, пока вы говорите; точное снаряжение сообщает сама игра.
+- **Зрение.** Кадр в момент нажатия рации описывает модель зрения, пока вы говорите; точное снаряжение сообщает сама игра. Захват экрана не видит эксклюзивный полноэкранный режим: с DXVK (`d3d9.dll` + `dxvk.conf` рядом с игрой, как во многих сборках) поставьте `dxvk.allowFse = False` или играйте в окне без рамки.
 - **Действия.** Идти следом, остановиться, атаковать, открыть торговлю, дать или забрать крышки, продать или отдать предметы из `goods:` NPC, плюс свои действия из [lore/actions.yaml](companion/lore/actions.yaml), собранные из тех же безопасных шагов.
 - **Модели по ролям** (`dialogue`, `actions`, `lore`, `vision`), у каждой — ротация и резервные слоты; провайдеры встроенные (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, локальный LM Studio / Ollama / llama.cpp) или свои. Готовые пресеты — в [companion/presets/](companion/presets/).
 - **Панель настроек** на http://127.0.0.1:8766 (см. ниже).

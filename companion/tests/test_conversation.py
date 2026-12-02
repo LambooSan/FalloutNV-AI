@@ -141,3 +141,24 @@ def test_a_town_or_faction_does_not_call_its_nameless_residents():
     assert addressed_in("Эй, житель Гудспрингс, ты что скажешь?", audience, trudy) == [resident]
     # Without the flag (no catalog) a name is still matched by any of its words, as before.
     assert addressed_in("Для всего Гудспрингс.", [trudy, actor(2, "Житель Гудспрингс", 200)], trudy) != []
+
+
+def test_whoever_is_attacking_the_player_hears_them_shout_in_the_fight():
+    """As it went with Barton Thorn: running off, back turned, the player yelling "stop!" after him."""
+    for distance, sees in ((326, False), (745, True), (592, False)):
+        barton = actor(1, "Бартон Торн", distance, sees=sees, in_combat=True, fighting_player=True)
+        gecko = actor(2, "Геккон", 930, kind="creature", in_combat=True, fighting_player=True)
+        scene = build_scene({"npc": None, "nearby": [barton, gecko]}, "Да стой ты!", CONFIG, talks)
+        assert scene.target is barton, (distance, sees)
+
+
+def test_the_attacker_answers_before_a_bystander_standing_closer():
+    bystander = actor(1, "Труди", 150)
+    attacker = actor(2, "Бартон Торн", 600, sees=False, in_combat=True, fighting_player=True)
+    scene = build_scene({"npc": None, "nearby": [bystander, attacker]}, "Прекрати стрелять!", CONFIG, talks)
+    assert scene.target is attacker
+
+
+def test_an_attacker_out_of_earshot_doesnt_hear():
+    far = actor(1, "Бартон Торн", 1500, in_combat=True, fighting_player=True)
+    assert build_scene({"npc": None, "nearby": [far]}, "Стой!", CONFIG, talks).target is None

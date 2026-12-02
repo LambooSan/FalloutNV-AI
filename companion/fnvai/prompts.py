@@ -151,7 +151,22 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
     if context.speech:
         lines += ["", "## How you talk", context.speech]
     battle = []
-    if npc.get("fighting_player") or npc.get("in_combat"):
+    if npc.get("fighting_player"):
+        # The game says so: they are attacking the player this moment. A bio may tell them to keep a scheme
+        # hidden ("you don't admit the setup"); once they've drawn on the player there's nothing left to hide,
+        # and a model told both denied the fight while shooting.
+        # "Your weapon is on them" read as aiming: a gunman who had emptied two magazines into the player
+        # kept saying he had them in his sights and would shoot if they tried anything. The fight is on.
+        battle.append(f"You are attacking {player_name} right now and have already opened fire: you have been "
+                      f"shooting at them (or hitting them), and they at you. Talk like someone in the middle of a "
+                      "fight, not like someone threatening to start one: never say you'll shoot if they try "
+                      "something, or that you only have them in your sights. That is a fact, whatever you meant to "
+                      "keep hidden before (it outranks anything above about not admitting it): never deny you are "
+                      "fighting them or claim you mean no harm. "
+                      f"You can end it: if {player_name} backs off, apologizes, pays or otherwise gives you a "
+                      "reason you'd accept, say plainly that you'll stop shooting, and the fight really stops. "
+                      "If you won't, say why: or just snarl, run or curse as your character would.")
+    elif npc.get("in_combat"):
         battle.append(f"You are in a fight right now (most likely with {player_name}). You can end it: if "
                       f"{player_name} backs off, apologizes, pays or otherwise gives you a reason you'd accept, "
                       "say plainly that you'll stop shooting, and the fight really stops. If you won't, say "

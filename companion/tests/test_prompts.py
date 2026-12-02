@@ -34,3 +34,16 @@ def test_a_fleeing_npc_is_told_to_stop_threatening():
     assert "running from Курьер in panic" in prompt
     hurt = {"name": "Труди", "kind": "npc", "in_combat": True, "ai_procedure": 13, "health": 0.15}
     assert "badly wounded (15% of your health left)" in build_system_prompt(hurt, {"name": "Курьер"}, "ru")
+
+
+def test_an_npc_attacking_the_player_doesnt_deny_it_whatever_their_bio_says():
+    from fnvai.lore import NpcContext
+
+    barton = {"ref_id": 1, "name": "Бартон Торн", "in_combat": True, "fighting_player": True}
+    context = NpcContext(bio="You send travelers into a gecko den. You do not admit the setup.")
+    prompt = build_system_prompt(barton, {"name": "Курьер"}, "ru", context)
+    assert "You are attacking Курьер right now and have already opened fire" in prompt and "never deny" in prompt
+    assert "never say you'll shoot if they try" in prompt  # in the fight, not threatening one
+    assert "most likely" not in prompt
+    busy = build_system_prompt({**barton, "fighting_player": False}, {"name": "Курьер"}, "ru")
+    assert "most likely with Курьер" in busy and "You are attacking" not in busy  # in a fight, with whom unknown
