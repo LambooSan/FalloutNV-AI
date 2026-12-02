@@ -18,9 +18,10 @@ from .config import load_config
 from .actions import YOURSELF, Choice, carried_items
 from .conversation import addressed_in, build_scene, hears
 from .dialogue import PLAYER_REF, Surroundings
-from .esm import FormIndex
+from .esm import FormIndex, form_key
 from .initiative import ACTING, Initiative
 from .language import detect_language
+from .lines import LineBook
 from .llm import describe_failure, log_failure
 from .lore import CustomAction, parse_quest_states
 from .npcs import Catalog
@@ -177,6 +178,9 @@ class GameSession:
         self._seen_alive: dict[int, str] = {}  # ref -> name of NPCs seen alive this session
         self._known_dead: set[int] = set()  # a game of its own; in co-op the world's set (_dead)
         self.protocol = 0  # the plugin's protocol version, from its hello
+        self.character = ""  # this game's player character, if its word on the world counts (see _world)
+        self._fights: set[int] = set()  # NPCs (host's ids) attacking this player, as last reported
+        self._line_quests: dict[str, None] = {}  # quests NPCs' own lines depend on, watched (oldest first)
         self._initiative = Initiative(runtime.config.initiative)
         self._talking = 0  # replies and openings under way
         self._last_line = float("-inf")  # when someone last spoke or the player pressed push-to-talk
@@ -220,6 +224,69 @@ class GameSession:
         """NPCs known dead: this game's own, or in co-op the world's (one death, one notice, whoever saw it)."""
         world = self.world
         return self._runtime.dead.setdefault(world, set()) if world else self._known_dead
+
+    MAX_LINE_QUESTS = 200  # quests watched for NPCs' own lines, the latest met
+
+    def watch_list(self) -> list[dict]:
+        """The quests the plugin reports on: what lore depends on, and what the lines of NPCs met lately
+        depend on (lines.LineBook: the stage Barton Thorn's ambush is at)."""
+        lore = self._dialogue.lore
+        keys = [dict(k) for k in (lore.watched_quests() if lore is not None else [])]
+        seen = {(k["mod"], k["id"]) for k in keys}
+        for quest in self._line_quests:
+            mod, _, local_id = quest.rpartition(":")
+            if (mod, int(local_id, 16)) not in seen:
+                keys.append({"mod": mod, "id": int(local_id, 16)})
+        return keys
+
+    async def _watch_line_quests(self, message: dict) -> None:
+        """NPCs near enough to talk to: the quests their lines depend on are watched from now on, so their
+        conditions can be checked by the time they are spoken to."""
+        lore = self._dialogue.lore
+        book = lore.line_book if lore is not None else None
+        if book is None:
+            return
+        radius = self._config.conversation.hearing_radius
+        new: list[str] = []
+        for actor in [message.get("npc")] + list(message.get("nearby") or []):
+            key = actor.get("base_key") if isinstance(actor, dict) else None
+            if not key or not key.get("mod") or actor.get("distance", 0) > radius:
+                continue
+            for quest in sorted(book.quests_of(form_key(key["mod"], int(key["id"])))):
+                if quest not in self._line_quests:
+                    self._line_quests[quest] = None
+                    new.append(quest)
+        if not new:
+            return
+        while len(self._line_quests) > self.MAX_LINE_QUESTS:
+            self._line_quests.pop(next(iter(self._line_quests)))
+        log.info("watching %d more quests NPCs nearby speak by", len(new))
+        await self.send({"type": "watch_quests", "quests": self.watch_list()})
+
+    def _notice_fights(self, message: dict) -> None:
+        """An NPC turning on this player, or leaving off, goes into their memory as it happens, between
+        the lines said before and after. A small model reads its own history over a line in the prompt:
+        after denying a setup three times, Barton Thorn kept denying it with his gun out, though the prompt
+        said he was shooting. With "[You opened fire on them]" in his history, denying no longer fits."""
+        player = message.get("player") or {}
+        name = player.get("name") or self._player_name
+        now: dict[tuple, dict] = {}
+        for actor in [message.get("npc")] + list(message.get("nearby") or []):
+            if isinstance(actor, dict) and actor.get("ref_id") and actor.get("kind") == "npc":
+                now[(host_ref(actor) or actor["ref_id"])] = actor
+        started = [a for key, a in now.items() if a.get("fighting_player") and key not in self._fights]
+        ended = [a for key, a in now.items() if key in self._fights and not a.get("in_combat")]
+        if not started and not ended:
+            return
+        self._dialogue._now(player, self.language)  # into the right world's memory
+        for actor in started:
+            self._fights.add(host_ref(actor) or actor["ref_id"])
+            log.info("%s turned on %s", actor.get("name"), name)
+            self._dialogue.note(actor["ref_id"], f"You attacked {name}: you drew your weapon on them and opened fire.")
+        for actor in ended:
+            self._fights.discard(host_ref(actor) or actor["ref_id"])
+            log.info("%s's fight with %s is over", actor.get("name"), name)
+            self._dialogue.note(actor["ref_id"], f"The fight with {name} is over: nobody is shooting now.")
 
     def _reconcile_escorts(self, message: dict) -> None:
         """Who follows, waits or sleeps is the game's to say (the plugin keeps them on those packages and in
@@ -269,14 +336,27 @@ class GameSession:
 
     def _world(self, message: dict) -> None:
         """In co-op the world is the host's: NPCs keep one memory of everyone who spoke to them, filed under
-        the host's character, and a friend's loading a save rewinds nothing. Marked on the host's own player
-        too: the world's memory then holds others' lines, not only theirs (Dialogue.acquaintance)."""
+        the host's *character* (as in the host's own single-player game, so memories carry over both ways),
+        and a friend's loading a save rewinds nothing. "shared" tells the memory holds others' lines too.
+        Co-op's own player names ("Player", a Steam name) only tell sessions apart, never name the world."""
         player = message.get("player")
-        if not isinstance(player, dict) or self.coop.get("role") not in ("host", "friend") or not self.coop.get("api"):
+        if not isinstance(player, dict):
             return
-        host = next((p.get("name") for p in self.coop.get("players") or [] if p.get("id") == 0), None)
-        if host:
-            player["world"] = host
+        if self.authority and player.get("name"):
+            self.character = player["name"]  # whose world this game is: theirs, or the co-op host's
+        if self.coop.get("role") not in ("host", "friend") or not self.coop.get("api"):
+            return
+        player["shared"] = True
+        if self.coop.get("role") == "friend":
+            player["world"] = self._host_character()
+
+    def _host_character(self) -> str:
+        """The host's character, as the host's game reports it here; else co-op's name for the host."""
+        host = next((s for s in list(self._runtime.sessions) if s is not self and s.world == self.world
+                     and s.coop.get("role") == "host" and s.character), None)
+        if host is not None:
+            return host.character
+        return next((p.get("name") for p in self.coop.get("players") or [] if p.get("id") == 0), None) or "Courier"
 
     async def send(self, message: dict) -> None:
         data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
@@ -294,12 +374,19 @@ class GameSession:
 
     async def handle(self, message: dict) -> None:
         kind = message.get("type")
+        player = message.get("player")
+        if isinstance(player, dict) and isinstance(player.get("name"), str):
+            player["name"] = player["name"].strip()  # a character named " Name" is Name, in lines and keys alike
         # Other co-op players' characters are people, not NPCs: out of the actors before anything reads them.
         split_players(message, self.coop, self._config.conversation.hearing_radius)
         self._world(message)
         self._reconcile_escorts(message)
+        if kind != "game_loaded":
+            self._notice_fights(message)
+            await self._watch_line_quests(message)
         if kind == "game_loaded":
             self._near.forget()
+            self._fights.clear()
         else:
             self._near.note(message)
         self._mark_generic(message)
@@ -430,13 +517,18 @@ class GameSession:
             except Exception:
                 log.exception("could not read quests from the game's master files; NPCs won't know of them")
             try:
+                lore.line_book = await asyncio.to_thread(LineBook.build, Path(data_dir), encoding, CACHE_DIR)
+                log.info("NPCs' own lines from the game: %d", len(lore.line_book))
+            except Exception:
+                log.exception("could not read dialogue from the game's master files; NPCs won't quote themselves")
+            try:
                 catalog = await asyncio.to_thread(Catalog.build, Path(data_dir), encoding, CACHE_DIR, lore.index)
                 self._generic = catalog.generic_names()
                 log.info("generic NPC names: %d (called only by the whole name)", len(self._generic))
             except Exception:
                 log.exception("could not read NPCs from the game's master files; a place in a line may call its residents")
             # Ask the plugin to report progress of the quests that lore depends on.
-            await self.send({"type": "watch_quests", "quests": lore.watched_quests()})
+            await self.send({"type": "watch_quests", "quests": self.watch_list()})
 
     async def _on_player_say(self, message: dict) -> None:
         await self._respond(message, (message.get("text") or "").strip())
@@ -1091,7 +1183,7 @@ async def serve(runtime: Runtime, config_path: Path | None = None) -> None:
             return "lore is off"
         lore.reload()
         for session in sessions:  # quests the new lore depends on
-            await session.send({"type": "watch_quests", "quests": lore.watched_quests()})
+            await session.send({"type": "watch_quests", "quests": session.watch_list()})
         return f"{len(lore._npcs)} NPC, {len(lore._regions)} регионов"
 
     if status is not None:

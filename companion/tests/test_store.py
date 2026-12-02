@@ -89,3 +89,44 @@ def test_two_sessions_writing_dont_overwrite_each_other(tmp_path):
     fresh.use("Курьер", 100)
     assert [h.text for h in fresh.lines(2)] == ["Труди, привет"]
     assert [h.text for h in fresh.lines(3)] == ["Посетитель, привет"]
+
+
+def test_a_name_with_a_space_around_it_is_the_same_character_and_keeps_its_memories(tmp_path):
+    store = Store(tmp_path / "fnvai.db")
+    before = Memories(10, store)
+    before.use(" Курьер", 100)  # as an older companion kept it: under "_Курьер"
+    before._world = lambda: "_Курьер"
+    before.add(2, Heard(20, " Курьер", "Труди", "Привет", 100))
+    assert store.worlds() == ["_Курьер"]
+
+    after = Memories(10, store)
+    after.use(" Курьер", 101)  # the same game: its name now trimmed
+    assert [h.text for h in after.lines(2)] == ["Привет"]
+    assert store.worlds() == ["Курьер"]
+
+
+def test_worlds_kept_apart_by_mistake_are_merged_in_game_time_order(tmp_path):
+    from fnvai.memory import merge_world
+
+    store = Store(tmp_path / "fnvai.db")
+    memory = Memories(10, store)
+    memory.use("Курьер", 100)
+    memory.add(2, Heard(20, "Курьер", "Труди", "Утром", 100))
+    memory.use("Player", 101)  # co-op's name for the host, used as the world by mistake
+    memory.add(2, Heard(20, "Курьер", "Труди", "Днём", 102))
+    memory.add(3, Heard(20, "Курьер", "Чет", "Привет, Чет", 102))
+    assert merge_world(store, "Player", "Курьер") == 2
+    memory.use("Курьер", 103)
+    assert [h.text for h in memory.lines(2)] == ["Утром", "Днём"]
+    assert [h.text for h in memory.lines(3)] == ["Привет, Чет"]
+    assert store.worlds() == ["Курьер"]
+
+
+def test_rumours_about_a_name_with_a_space_are_about_the_same_player(tmp_path):
+    store = Store(tmp_path / "fnvai.db")
+    store.put_rumors(" Курьер", [{"text": "Курьер угрожал Труди.", "hours": 100.0, "witnesses": [2, 3],
+                                  "factions": [], "places": []}])
+    store.put_rumors("Курьер", [{"text": "Курьер помог Санни.", "hours": 101.0, "witnesses": [2, 3],
+                                 "factions": [], "places": []}])
+    rumors = Rumors(store)
+    assert rumors.count() == 2 and set(store.rumors()) == {"Курьер"}

@@ -124,3 +124,36 @@ async def test_halves_of_a_deal_need_both_plugins_new_enough():
     host.protocol = 1  # the host still runs an older FNVAI.dll: it can't run its half
     assert friend._host_session() is None
     await asyncio.sleep(0)
+
+
+class Recorder:
+    """A dialogue model that keeps what it was sent."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def complete(self, messages):
+        self.sent.append(messages)
+        return "Ну."
+
+
+async def test_turning_on_the_player_goes_into_the_npcs_history_where_it_happened():
+    """Barton Thorn denied the setup three times, then drew on the player and kept denying it."""
+    model = Recorder()
+    session = GameSession(Runtime(Config(), Dialogue(model, history_turns=8)), writer=Sent())
+    barton = {"ref_id": 0x104CF2, "name": "Бартон Торн", "kind": "npc", "distance": 300}
+    player = {"name": "Курьер", "game_hours": 100.0}
+    await session.handle({"type": "player_say", "request_id": 1, "text": "Ты меня подставишь?", "npc": barton,
+                          "nearby": [barton], "player": player})
+    await session.handle({"type": "look_around", "player": player,
+                          "nearby": [{**barton, "in_combat": True, "fighting_player": True}]})
+    await session.handle({"type": "player_say", "request_id": 2, "text": "Ну вот, серьёзно?", "player": player,
+                          "npc": {**barton, "in_combat": True, "fighting_player": True}, "nearby": []})
+    last_turn = model.sent[-1][-1]["content"]
+    assert "[You attacked Курьер: you drew your weapon on them and opened fire.]" in last_turn
+    assert last_turn.index("opened fire") < last_turn.index("Ну вот, серьёзно?")  # before the line, as it was
+
+    await session.handle({"type": "look_around", "player": player, "nearby": [{**barton, "in_combat": False}]})
+    notes = [h.text for h in session._dialogue.memory.lines(barton["ref_id"]) if h.speaker_ref == 0]
+    assert notes[-1] == "The fight with Курьер is over: nobody is shooting now."
+    assert len([n for n in notes if "opened fire" in n]) == 1  # once when it began, not on every report

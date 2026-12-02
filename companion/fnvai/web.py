@@ -86,6 +86,7 @@ class Status:
         self._seen_lock = threading.Lock()
         self._catalog = None
         self._catalog_lock = threading.Lock()
+        self._lines = None  # LineBook read for the panel when no game session built one
 
     def saw(self, message: dict) -> None:
         """Actors the plugin described (the one talked to, and everyone nearby), kept for the panel."""
@@ -125,6 +126,31 @@ class Status:
                     index = FormIndex.build(data_dir, code_page, COMPANION_DIR / "cache")
                 self._catalog = Catalog.build(data_dir, code_page, COMPANION_DIR / "cache", index)
             return self._catalog
+
+    def line_book(self):
+        """What every NPC says in the game (lines.LineBook): the one the game session built, else read here."""
+        from .lines import LineBook
+
+        if self.lore is not None and self.lore.line_book is not None:
+            return self.lore.line_book
+        with self._catalog_lock:
+            if self._lines is None:
+                game = game_files()
+                if not game.get("data_dir"):
+                    return None
+                self._lines = LineBook.build(Path(game["data_dir"]), game.get("code_page", "cp1252"),
+                                             COMPANION_DIR / "cache")
+            return self._lines
+
+    def npc_lines(self, edid: str) -> list[str]:
+        """An NPC's own lines for the lore model, with when each is said (lines.for_lore)."""
+        from .lines import for_lore
+
+        book, index = self.line_book(), self.index()
+        key = index.key_of(edid) if edid and len(index) else None
+        if book is None or key is None:
+            return []
+        return for_lore(book, key, lambda quest: (index.by_ref(quest).edid if index.by_ref(quest) else None))
 
     def game_connected(self, hello: dict, language: str) -> None:
         self.game, self.language = hello, language
@@ -253,6 +279,7 @@ def editable_config(path: Path) -> dict:
         "conversation": asdict(config.conversation),
         "initiative": asdict(config.initiative),
         "memory": asdict(config.memory),
+        "game_lines": asdict(config.game_lines),
         "rumors": asdict(config.rumors),
     }
 
@@ -298,7 +325,7 @@ def save_config(path: Path, data: dict) -> None:
         "web": data.get("web") or {},
         "providers": providers.own(data.get("providers") or {}),
         "models": clean_models(data.get("models") or {}),
-        **{section: data.get(section) or {} for section in ("voice", "tts", "vision", "conversation", "initiative", "memory", "rumors")},
+        **{section: data.get(section) or {} for section in ("voice", "tts", "vision", "conversation", "initiative", "memory", "rumors", "game_lines")},
     }
     if not clean["providers"]:
         del clean["providers"]
@@ -623,10 +650,11 @@ def ask_lore_model(status: Status, body: dict) -> dict:
     entry = body.get("entry") or {}
     facts = _region_facts(status, str(entry.get("region") or (game.region(status.lore) if game and status.lore else "")))
     known = asdict(game) if game else None
+    said = status.npc_lines(edid)  # what they say in the game: the bio is built on it
     if body.get("draft"):
-        messages = characters.draft_messages(edid, known, body.get("instruction", ""), facts)
+        messages = characters.draft_messages(edid, known, body.get("instruction", ""), facts, said)
     else:
-        messages = characters.rewrite_messages(edid, entry, body.get("instruction", ""), known, facts)
+        messages = characters.rewrite_messages(edid, entry, body.get("instruction", ""), known, facts, said)
     import asyncio
     from dataclasses import replace
 
@@ -639,7 +667,10 @@ def ask_lore_model(status: Status, body: dict) -> dict:
     reply = asyncio.run(create_model(roomy).complete(messages))
     index, aliases = status.index(), (status.lore._aliases if status.lore is not None else {})
     known = (lambda key: key in aliases or index.by_edid(key) is not None) if len(index) else (lambda key: True)
-    return {"proposal": characters.tidy_placeholders(characters.parse_reply(reply), known)}
+    proposal = characters.tidy_placeholders(characters.parse_reply(reply), known)
+    lost = characters.lost_placeholders(entry, proposal) if not body.get("draft") else set()
+    warnings = [t("it dropped ", "потеряны ") + ", ".join("{" + p + "}" for p in sorted(lost))] if lost else []
+    return {"proposal": proposal, "lines": len(said), "warnings": warnings}
 
 
 def change_memory(status: Status, body: dict) -> dict:

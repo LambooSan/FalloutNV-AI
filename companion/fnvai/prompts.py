@@ -85,12 +85,44 @@ def _section(title: str, lines: list[str]) -> list[str]:
     return ["", f"## {title}", *(f"- {line}" for line in lines)] if lines else []
 
 
+def _under_threat(confidence) -> str:
+    """How someone threatened into coming along takes it, by the game's own Confidence for them (0 cowardly .. 4
+    foolhardy). Asked to "stand your ground if too proud", a schemer with a gun on him talked his way round it."""
+    if isinstance(confidence, (int, float)) and confidence <= 1:
+        return "you are no fighter: you give in and come along, scared and resentful (let it show)."
+    if isinstance(confidence, (int, float)) and confidence >= 3:
+        return ("you don't scare easily: you may stand your ground, but if the odds are clearly against you, you "
+                "come along, grudgingly.")
+    return ("you give in and come along against your will (let it show), unless your character would sooner "
+            "risk getting shot.")
+
+
+def _own_words(own: dict, player_name: str) -> list[str]:
+    """The NPC's own lines from the game (lines.LineBook): their voice, where their story stands, and what
+    they said on the matter. Quoted, as a small model otherwise reads them out or parrots them."""
+    out = []
+    if own.get("now"):
+        out += _section("Where your story stands right now", [f'"{t}"' for t in own["now"]])
+        out.append("This is what you would say at this very point in the game, and it is what is happening now: "
+                   f"if it fits the moment, say it to {player_name} in your own words (not word for word).")
+    if own.get("about"):
+        out += _section(f"What you have said in the game on what {player_name} brings up",
+                        [f'(to "{p}") "{t}"' if p else f'"{t}"' for p, t in own["about"]])
+        out.append("True for you now: you may draw on it, in your own words.")
+    if own.get("style"):
+        out += _section("How you talk", [f'"{t}"' for t in own["style"]])
+        out.append("Lines of yours from the game, only to show your voice and manner: keep that voice, but never "
+                   "repeat them word for word, and don't take what they say as what is happening now.")
+    return out
+
+
 def build_system_prompt(npc: dict, player: dict | None, language: str,
                         context: NpcContext | None = None, others: list[str] | None = None,
                         sight: str | None = None, fighting: list[str] | None = None,
                         rumors: list[str] | None = None, bodies: list[str] | None = None,
                         died: list[str] | None = None, gone: list[str] | None = None,
-                        memories: list[str] | None = None, along: list[str] | None = None) -> str:
+                        memories: list[str] | None = None, along: list[str] | None = None,
+                        own_words: dict | None = None) -> str:
     """`fighting`: others within earshot who are attacking the player right now. `rumors`: what this
     NPC has heard from others. `bodies`: the dead lying nearby; `died` / `gone`: people this NPC
     talked with or overheard earlier who are now among them / no longer around. `memories`: the gist
@@ -142,6 +174,7 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
                      "did before you joined them, you know only if they told you. Objectives are quoted from "
                      f"their Pip-Boy (\"you\" there is {player_name}): speak of them in your own words.")
     lines += _section(f"Where {player_name} stands with your people", standing.describe(npc, player_name))
+    lines += _own_words(own_words or {}, player_name)
     if rumors:
         lines += _section("What you've heard lately", rumors)
         lines.append("Word of mouth: you know only this much, not the details. Bring it up if it matters to you.")
@@ -180,6 +213,16 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         "following": f"You are travelling with {player_name}, following them.",
         "staying": f"You agreed to stay here and wait for {player_name}.",
     }.get(npc.get("with_player") or "", "")
+    # Coming along is the NPC's own call: asked "you'll follow me", Barton Thorn did, though his whole scheme
+    # was to send the courier up the hill alone. Under a believable threat they may give in, unwillingly.
+    if npc.get("with_player") != "following" and not npc.get("teammate") and not npc.get("in_combat"):
+        lines += _section(f"If {player_name} asks you to come along", [
+            "That is your call, by your own motives: what you are doing here and want (above), what you have "
+            f"heard about {player_name}, how you stand with them, and what is in it for you. Most people won't "
+            "drop their own business to follow someone: if it doesn't suit you, say no, in your own way; being "
+            "asked is not a reason to go.",
+            f"A threat changes that. If {player_name} threatens you and you believe they could and would hurt you, "
+            + _under_threat(npc.get("confidence"))])
     if npc.get("sleeping"):
         doing = (f"You were asleep in bed until {player_name} spoke to you just now. You wake up and get to "
                  "your feet; you may be groggy or annoyed at being woken. " + doing).strip()

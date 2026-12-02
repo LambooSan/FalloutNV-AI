@@ -47,3 +47,15 @@ def test_an_npc_attacking_the_player_doesnt_deny_it_whatever_their_bio_says():
     assert "most likely" not in prompt
     busy = build_system_prompt({**barton, "fighting_player": False}, {"name": "Курьер"}, "ru")
     assert "most likely with Курьер" in busy and "You are attacking" not in busy  # in a fight, with whom unknown
+
+
+def test_coming_along_is_the_npcs_own_call_and_a_threat_can_change_it():
+    barton = {"ref_id": 1, "name": "Бартон Торн"}
+    prompt = build_system_prompt(barton, {"name": "Курьер"}, "ru")
+    assert "## If Курьер asks you to come along" in prompt
+    assert "being asked is not a reason to go" in prompt and "give in and come along against your will" in prompt
+    coward = build_system_prompt({**barton, "confidence": 0}, {"name": "Курьер"}, "ru")
+    brave = build_system_prompt({**barton, "confidence": 4}, {"name": "Курьер"}, "ru")
+    assert "you are no fighter: you give in" in coward and "you may stand your ground" in brave
+    for already in ({"with_player": "following"}, {"teammate": True}, {"in_combat": True}):
+        assert "asks you to come along" not in build_system_prompt({**barton, **already}, {"name": "Курьер"}, "ru")

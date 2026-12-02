@@ -212,18 +212,37 @@ FRIEND = {"loaded": True, "api": True, "role": "friend", "me": 1,
           "players": [{"id": 1, "name": "Друг"}, {"id": 0, "name": "Курьер"}]}
 
 
-def test_in_a_friends_game_npcs_remember_into_the_hosts_world():
+def test_in_a_friends_game_npcs_remember_into_the_hosts_characters_world():
+    # Co-op names its players its own way ("Player", a Steam name); the world is the host's character's,
+    # the same one their single-player game kept memories in.
+    coop = {**FRIEND, "players": [{"id": 1, "name": "Друг"}, {"id": 0, "name": "Player"}]}
+    runtime = Runtime(Config(), Dialogue(MockModel(), history_turns=4))
+    host, friend = GameSession(runtime, writer=None), GameSession(runtime, writer=None)
+    host._on_coop({**coop, "role": "host", "me": 0})
+    friend._on_coop(coop)
+    runtime.sessions.update({host, friend})
+
+    mine = {"type": "player_say", "player": {"name": "Курьер"}}
+    host._world(mine)
+    assert mine["player"] == {"name": "Курьер", "shared": True}  # their own world: by their own name
+    theirs = {"type": "player_say", "player": {"name": "Друг"}}
+    friend._world(theirs)
+    assert theirs["player"] == {"name": "Друг", "shared": True, "world": "Курьер"}
+
+
+def test_without_the_hosts_game_here_a_friend_goes_by_co_ops_name_for_the_host():
     session = _session()
     session._on_coop(FRIEND)
     message = {"type": "player_say", "player": {"name": "Друг"}}
     session._world(message)
-    assert message["player"] == {"name": "Друг", "world": "Курьер"}
+    assert message["player"]["world"] == "Курьер"
 
-    host = _session()
-    host._on_coop({**FRIEND, "role": "host", "me": 0})
+
+def test_a_game_of_its_own_keeps_its_world_unmarked():
+    session = _session()
     message = {"type": "player_say", "player": {"name": "Курьер"}}
-    host._world(message)
-    assert message["player"]["world"] == "Курьер"  # the host's own world, the same one
+    session._world(message)
+    assert message["player"] == {"name": "Курьер"}
 
 
 async def test_a_friend_loading_the_hosts_save_rewinds_nothing():

@@ -56,7 +56,7 @@ def test_lines_are_told_apart_by_who_said_them():
 
 def test_she_has_met_the_one_who_talked_to_her_not_everyone_in_the_group():
     dialogue = Dialogue(MockModel(), history_turns=8)
-    world = {"world": "Курьер", "game_hours": 101}
+    world = {"world": "Курьер", "shared": True, "game_hours": 101}
     dialogue._now({"name": "Курьер", **world}, "ru")
     dialogue._record([SUNNY], Heard(PLAYER_REF, "Курьер", "Санни Смайлс", "Привет", 100))
     dialogue._record([SUNNY], Heard(SUNNY["ref_id"], "Санни Смайлс", "Курьер", "Привет-привет", 100))

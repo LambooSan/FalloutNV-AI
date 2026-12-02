@@ -390,28 +390,115 @@ def _known(game: dict | None) -> str:
     return "What the game knows about them:\n" + "\n".join(parts)
 
 
+def _said(lines: list[str]) -> str:
+    """Their own lines from the game (lines.for_lore), for the lore model to build on."""
+    if not lines:
+        return ""
+    return ("What they say in the game (their own lines, in the game's language; after a line, when it is said: "
+            "an \"if\" in lore's words, where X.done(N) means stage N of quest X has been reached):\n"
+            + "\n".join(f"- {line}" for line in lines)
+            + "\n\nBuild on these: what they do, know, want and hide is in them. A part of the bio that only holds "
+              "from some point of their story gets that point's \"if\" exactly as given, and says what is true of "
+              "them from then on. Every part speaks to the character as \"you\" (\"You ...\"), never of the "
+              "player as \"you\": the player is \"the traveler\" or \"the courier\". Write the bio in English; "
+              "never quote the lines in it. Take \"speech\" from how they talk in them.")
+
+
+REWRITING_RULES = Path(__file__).resolve().parents[1] / "lore" / "REWRITING.md"
+
+
+def _rewriting_rules() -> str:
+    """lore/REWRITING.md, given to the lore model with every request: how an entry may and may not change."""
+    try:
+        return "\n\n" + REWRITING_RULES.read_text(encoding="utf-8").strip() + "\n\n"
+    except OSError:
+        return "\n\n"
+
+
+_MAX_ADDED = 3          # new bio parts one rewrite may add
+_SAME_PART = 0.5        # share of words in common with an old part: that part reworded, not a new one
+_REWORDED = 0.6         # share of a new part's words the entry already has: what it says, in other words
+
+
+def _part_text(part) -> str:
+    return part.get("text", "") if isinstance(part, dict) else str(part)
+
+
+def _part_words(part) -> set[str]:
+    return {w[:6] for w in re.findall(r"\w+", _part_text(part).lower()) if len(w) > 3}
+
+
+def add_only(old: dict, proposal: dict, plain: bool = False) -> dict | None:
+    """The entry with only what the model added: every part of the old bio kept word for word, then its new
+    parts (not a rewording of an old one, at most _MAX_ADDED); "speech" kept if there was one. None when it
+    added nothing. Only parts tied to a point of their story (an "if") unless `plain`: what holds throughout
+    is the author's core, and an addition without one was mostly that core said again ("You run the saloon"). A small model told to "keep what is right" still rewrote facts away (REWRITING.md):
+    what an author wrote is no longer the model's to change."""
+    before = old.get("bio") or []
+    before = before if isinstance(before, list) else [before]
+    after = proposal.get("bio") or []
+    after = after if isinstance(after, list) else [after]
+    seen = [_part_words(p) for p in before]
+    known = set().union(*seen) if seen else set()
+    added = []
+    for part in after:
+        words = _part_words(part)
+        if not words or not _part_text(part).strip():
+            continue
+        if not plain and before and not (isinstance(part, dict) and part.get("if")):
+            continue
+        if any(other and len(words & other) / len(words | other) >= _SAME_PART for other in seen):
+            continue  # one of the old parts, maybe reworded: the old wording stays
+        if len(words & known) / len(words) >= _REWORDED:
+            continue  # mostly what the entry already says, in other words
+        if before and not (isinstance(part, dict) and part.get("if")) \
+                and re.match(r"\s*you are\b", _part_text(part), re.IGNORECASE):
+            continue  # "You are Barton Thorn. You hang around...": their whole bio written anew, not an addition
+        added.append(part)
+        known |= words
+        seen.append(words)
+        if len(added) == _MAX_ADDED:
+            break
+    if not added:
+        return None
+    bio = before + added
+    return {**old, "bio": bio if len(bio) > 1 else bio[0],
+            "speech": old.get("speech") or proposal.get("speech") or ""}
+
+
+def lost_placeholders(old: dict, new: dict) -> set[str]:
+    """{Placeholders} of the old entry the new one no longer has (REWRITING.md: never turn them into words)."""
+    def found(entry: dict) -> set[str]:
+        return set(_ANY_PLACEHOLDER.findall(json.dumps({k: entry.get(k) for k in ("bio", "speech")},
+                                                       ensure_ascii=False)))
+    return found(old) - found(new)
+
+
 def rewrite_messages(edid: str, entry: dict, instruction: str, game: dict | None = None,
-                     region_facts: list[str] = ()) -> list[dict]:
+                     region_facts: list[str] = (), lines: list[str] = ()) -> list[dict]:
     """Messages asking the lore model to change an entry as the user describes."""
     current = {k: entry.get(k) for k in ("bio", "speech") if entry.get(k)}
     user = [f"Character: {edid}", _known(game),
             "What their region knows:\n" + "\n".join(f"- {f}" for f in region_facts) if region_facts else "",
+            _said(list(lines)),
             "Current entry:\n" + json.dumps(current, ensure_ascii=False, indent=1),
             f"Change it like this: {instruction.strip() or 'fill in anything left as [...] and tighten the text.'}"]
     return [{"role": "system", "content": "You maintain character entries for an AI mod of Fallout: New Vegas. "
-             "You change an entry as asked and keep everything else.\n\n" + _RULES},
+             "You change an entry as asked and keep everything else." + _rewriting_rules() + _RULES},
             {"role": "user", "content": "\n\n".join(p for p in user if p)}]
 
 
-def draft_messages(edid: str, game: dict | None, instruction: str = "", region_facts: list[str] = ()) -> list[dict]:
+def draft_messages(edid: str, game: dict | None, instruction: str = "", region_facts: list[str] = (),
+                   lines: list[str] = ()) -> list[dict]:
     """Messages asking the lore model for a first entry of an NPC the library doesn't have."""
     user = [f"Character: {edid}", _known(game),
             "What their region knows:\n" + "\n".join(f"- {f}" for f in region_facts) if region_facts else "",
+            _said(list(lines)),
             f"Notes from the author: {instruction.strip()}" if instruction.strip() else "",
             "Write their entry from what you know of Fallout: New Vegas. If the game knows little of them (a "
             "generic settler or guard), keep it short and plausible for where they stand."]
-    return [{"role": "system", "content": "You write character entries for an AI mod of Fallout: New Vegas.\n\n"
-             + _RULES},
+    return [{"role": "system", "content": "You write character entries for an AI mod of Fallout: New Vegas."
+             + _rewriting_rules() + _RULES},
             {"role": "user", "content": "\n\n".join(p for p in user if p)}]
 
 
@@ -439,8 +526,26 @@ def tidy_placeholders(entry: dict, known: Callable[[str], bool]) -> dict:
     return {k: walk(v) if k in ("bio", "speech") else v for k, v in entry.items()}
 
 
-def parse_reply(text: str) -> dict:
-    """{"bio", "speech"} from the model's answer, checked like an entry."""
+def _salvage_ifs(bio):
+    """A bio's parts with conditions lore can read: "A, B" in one string becomes [A, B]; a part with a
+    condition the model made up ("BMRaulJoinMe", "X.done(N)") is left out rather than shown at the wrong time."""
+    if not isinstance(bio, list):
+        return bio
+    kept = []
+    for part in bio:
+        if isinstance(part, dict) and part.get("if"):
+            ifs = part["if"] if isinstance(part["if"], list) else str(part["if"]).split(",")
+            ifs = [str(c).strip() for c in ifs if str(c).strip()]
+            if not ifs or not all(_CONDITION.match(c) for c in ifs):
+                continue
+            part = {**part, "if": ifs[0] if len(ifs) == 1 else ifs}
+        kept.append(part)
+    return kept
+
+
+def parse_reply(text: str, salvage: bool = False) -> dict:
+    """{"bio", "speech"} from the model's answer, checked like an entry. `salvage`: parts with unreadable
+    conditions are mended or left out (a batch run nobody watches), not refused (the panel shows why)."""
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if not match:
         raise ValueError(t("the model did not answer with JSON: ", "модель ответила не JSON: ") + text.strip()[:200])
@@ -448,4 +553,86 @@ def parse_reply(text: str) -> dict:
         raw = json.loads(match.group())
     except ValueError as error:
         raise ValueError(t(f"the model answered with broken JSON ({error})", f"модель ответила неразборчивым JSON ({error})")) from None
-    return check({k: raw.get(k) for k in ("bio", "speech")})
+    bio = _salvage_ifs(raw.get("bio")) if salvage else raw.get("bio")
+    return check({"bio": bio, "speech": raw.get("speech")})
+
+
+# --- regions: what everyone there knows --------------------------------------------------------------
+
+_REGION_RULES = """Rules for facts:
+- A fact is what anyone living there knows: places, people, troubles, events. English, one to three sentences.
+- Name characters and places as {EditorID} placeholders only where you are given the EditorID; anything else in
+  plain words. Never invent one.
+- A fact true only from some point of a quest is {"text": ..., "if": ...}, with an "if" exactly as given with a
+  line (X.done(N), not X.done(N), X.completed, X.running; a list of them means all).
+- Only what is new: never repeat, reword or contradict a fact the region already has.
+
+Answer with JSON only: {"facts": [ "text", {"text": "...", "if": "..."} ]} (0 to 5 new facts; none is fine)."""
+
+
+def region_messages(region: str, facts: list, said: list[str]) -> list[dict]:
+    """Messages asking the lore model for facts a region's people would all know, from what they say."""
+    user = [f"Region: {region}",
+            "What everyone there already knows (keep, don't repeat):\n" + json.dumps(facts, ensure_ascii=False, indent=1),
+            "What the people there say in the game (in the game's language; after a line, when it is said: an \"if\" "
+            "in lore's words, where X.done(N) means stage N of quest X has been reached):\n"
+            + "\n".join(f"- {line}" for line in said),
+            "Add what these lines show that everyone around would know and the facts lack."]
+    return [{"role": "system", "content": "You keep the common knowledge of regions for an AI mod of Fallout: New "
+             "Vegas: what every local knows." + _rewriting_rules() + _REGION_RULES},
+            {"role": "user", "content": "\n\n".join(user)}]
+
+
+def parse_region_reply(text: str) -> list:
+    """The new facts in the model's answer, each checked: a string, or {"text", "if"} with ifs lore can read."""
+    from .lore import _CONDITION
+
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        raise ValueError(t("the model did not answer with JSON: ", "модель ответила не JSON: ") + text.strip()[:200])
+    try:
+        raw = json.loads(match.group()).get("facts") or []
+    except (ValueError, AttributeError) as error:
+        raise ValueError(t(f"the model answered with broken JSON ({error})", f"модель ответила неразборчивым JSON ({error})")) from None
+    facts = []
+    for fact in raw if isinstance(raw, list) else []:
+        if isinstance(fact, str) and fact.strip():
+            facts.append(fact.strip())
+        elif isinstance(fact, dict) and isinstance(fact.get("text"), str) and fact["text"].strip():
+            ifs = fact.get("if")
+            ifs = [ifs] if isinstance(ifs, str) else ifs
+            if not ifs:
+                facts.append(fact["text"].strip())
+            elif isinstance(ifs, list) and all(isinstance(c, str) and _CONDITION.match(c.strip()) for c in ifs):
+                facts.append({"text": fact["text"].strip(), "if": ifs[0].strip() if len(ifs) == 1 else [c.strip() for c in ifs]})
+            # an "if" lore can't read: the fact is left out rather than shown at the wrong time
+    return facts
+
+
+def append_region_facts(path: Path, facts: list, note: str) -> None:
+    """Adds `facts` at the end of a region file's facts, under a comment line; everything else is kept as is."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    y = _round_trip()
+    text = path.read_text(encoding="utf-8")
+    data = y.load(text)
+    seq = data.get("facts")
+    if not isinstance(seq, CommentedSeq):
+        raise ValueError(f"{path.name}: " + t("no facts list", "нет списка facts"))
+    before = len(seq)
+    for fact in facts:
+        if isinstance(fact, dict):
+            node = CommentedMap()
+            node["text"] = fact["text"]
+            node["if"] = fact["if"]
+            seq.append(node)
+        else:
+            seq.append(fact)
+    seq.yaml_set_comment_before_after_key(before, before=note, indent=2)
+    out = io.StringIO()
+    y.dump(data, out)
+    new = out.getvalue()
+    old_facts = yaml.safe_load(text)["facts"]
+    if yaml.safe_load(new)["facts"][:len(old_facts)] != old_facts:
+        raise ValueError(f"{path.name}: " + t("existing facts would change", "изменились бы существующие факты"))
+    Entries._write(path, new)

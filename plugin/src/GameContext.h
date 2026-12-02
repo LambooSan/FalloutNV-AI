@@ -44,7 +44,8 @@ namespace fnvai
 	// The three evaluators are the game's own condition functions
 	// (GetStageDone, GetQuestCompleted, GetQuestRunning) from xNVSE's command table.
 	using ConditionEval = bool (*)(TESObjectREFR*, void*, void*, double*);
-	void SetQuestConditions(ConditionEval stageDone, ConditionEval completed, ConditionEval running);
+	void SetQuestConditions(ConditionEval stageDone, ConditionEval completed, ConditionEval running,
+		ConditionEval stage = nullptr);
 	void WatchQuests(const json& keys);
 	json QuestStates();
 

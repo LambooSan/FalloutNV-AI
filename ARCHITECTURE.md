@@ -83,6 +83,8 @@ Newline-delimited JSON over TCP, one UTF-8 object per line, both ways; lines up 
 | `player_say` | `request_id`, `text`, `npc`, `nearby`, `bodies`, `player`, `inventory`, `quests`, `window` | console `AISay` |
 | `ptt_start` / `ptt_stop` | as `player_say` (+ `frame` / `audio` from a relay) | push-to-talk pressed / released |
 | `look_around` | `nearby`, `bodies`, `player`, `quests` | every few seconds while nobody talks |
+
+A quest in `quests` carries `key`, `done` (stages done), `completed`, `running`, `objectives` (Pip-Boy ones) and `stage` (where it is now, GetStage; optional, newer plugins).
 | `game_loaded` | `player`, `escorted` | a save was loaded |
 | `action_result` | `ref_id`, `action`, `ok`, `reason` (+ `step_id`, `count`) | after each NPC action step |
 | `barter_done` / `exchange_done` | `ref_id`, what changed hands | the game's barter / container screen closed |
@@ -100,7 +102,7 @@ An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `dist
 | `npc_wake` | `ref_id` | spoken to in bed: get up |
 | `player_said` | `request_id`, `text` | what speech recognition heard |
 | `notice` / `error` | `text` (+ `request_id`, `fatal`) | tell the player |
-| `watch_quests` | `quests` | report these quests' progress |
+| `watch_quests` | `quests` | report these quests' progress: what lore depends on, and the quests the lines of NPCs met lately depend on |
 | `relay_setup` | `vision` | (to a relay only) whether to send frames |
 
 ## Storage
@@ -109,6 +111,7 @@ An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `dist
 |---|---|---|
 | NPC memories, rumours | `companion/cache/fnvai.db` (SQLite, WAL) | one row per NPC per world, one per player's rumours ([store.py](companion/fnvai/store.py)); older versions' files are read in once and kept as `*.migrated` |
 | indexes of the game's files, voice references | `companion/cache/*.json`, `cache/voices/` | built from the game, rebuilt if missing |
+| NPCs' own lines from the game | `companion/cache/line_book.json` | every dialogue line tied to one NPC, with its quest conditions ([lines.py](companion/fnvai/lines.py)); the game's text, kept only on the companion's computer |
 | who follows / waits / sleeps | the game's save (the plugin's serialization) | the world's; the companion only mirrors it |
 | settings | `companion/config.yaml`, `keys.yaml`, `plugin/dist/FNVAI.ini` | not committed |
 

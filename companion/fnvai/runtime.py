@@ -125,6 +125,7 @@ class Runtime:
         runtime = cls(config, dialogue, flags=flags)
         runtime.store = store
         runtime.dialogue.rumors = runtime._rumors(config)
+        runtime.dialogue.game_lines = config.game_lines
         runtime.voice = runtime._voice(config)
         runtime.speech = runtime._speech(config)
         runtime.sight = runtime._sight(config)
@@ -246,6 +247,9 @@ class Runtime:
             else:
                 self.dialogue.rumors = self._rumors(new)
             now.append(t("rumours", "слухи"))
+        if old.game_lines != new.game_lines:
+            self.dialogue.game_lines = new.game_lines
+            now.append(t("NPCs' own lines", "реплики NPC из игры"))
         if (old.conversation, old.initiative, old.language) != (new.conversation, new.initiative, new.language):
             now.append(t("conversation", "разговор"))
 

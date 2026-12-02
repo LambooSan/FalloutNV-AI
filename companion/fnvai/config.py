@@ -9,6 +9,7 @@ import yaml
 from . import keys, presets, providers
 from .conversation import ConversationConfig
 from .initiative import InitiativeConfig
+from .lines import GameLinesConfig
 from .memory import MemoryConfig
 from .rumors import RumorsConfig
 
@@ -154,6 +155,7 @@ class Config:
     vision: VisionConfig = field(default_factory=VisionConfig)
     rumors: RumorsConfig = field(default_factory=RumorsConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    game_lines: GameLinesConfig = field(default_factory=GameLinesConfig)
     language: str = "auto"
     history_turns: int = 10
     actions_enabled: bool = True  # NPCs may follow, stop, attack, trade or give caps after speaking
@@ -246,6 +248,7 @@ def load_config(path: Path | None) -> Config:
         vision=VisionConfig(**vision),
         rumors=RumorsConfig(**(raw.get("rumors") or {})),
         memory=MemoryConfig(**(raw.get("memory") or {})),
+        game_lines=GameLinesConfig(**(raw.get("game_lines") or {})),
         language=str(raw.get("language", "auto")),
         history_turns=int(raw.get("history_turns", 10)),
         actions_enabled=bool(raw.get("actions_enabled", True)),

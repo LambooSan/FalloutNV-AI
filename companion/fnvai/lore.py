@@ -41,6 +41,7 @@ class QuestState:
     completed: bool = False
     running: bool = False
     objectives: dict[int, int] = field(default_factory=dict)  # objective id -> status (1 shown, 2 done)
+    stage: int | None = None  # the stage it is at now (GetStage); None from an older plugin
 
 
 QuestStates = dict[str, QuestState]  # form key -> state
@@ -54,7 +55,8 @@ def parse_quest_states(raw: list | None) -> QuestStates:
         if key.get("mod"):
             states[form_key(key["mod"], int(key["id"]))] = QuestState(
                 set(item.get("done") or []), bool(item.get("completed")), bool(item.get("running")),
-                {int(i): int(s) for i, s in item.get("objectives") or []})
+                {int(i): int(s) for i, s in item.get("objectives") or []},
+                int(item["stage"]) if isinstance(item.get("stage"), (int, float)) else None)
     return states
 
 
@@ -116,6 +118,7 @@ class Lore:
     def __init__(self, lore_dir: Path, index: FormIndex | None = None):
         self.index = index or FormIndex()
         self.quest_book = None  # QuestBook, once the game's files are read: who has a part in which quest
+        self.line_book = None  # LineBook, likewise: what each NPC says in the game itself
         self.lore_dir = lore_dir
         self.reload()
 

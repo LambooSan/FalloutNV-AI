@@ -42,6 +42,7 @@ Who owns which data (the game owns the world, the companion NPCs' minds, each pl
   - `elevenlabs`: your voice library, or clones of the game's voices.
 
   Russian stress marks come from `lore/stress.txt` and, optionally, RUAccent. Voices play inside the game from the speaking NPC (`tts.output: game`) or through the PC's sound output.
+- **Their own lines.** Each NPC's own dialogue is read from the game's files (in the game's language) and quoted in their prompt: a few lines for their voice, the line the game would have them say at this point of their quest (Barton Thorn owns up to his trap exactly when it springs), and what they said in the game on what you just brought up. Lines from later in a story stay out until it gets there. Amounts in `game_lines:`.
 - **Vision.** The frame at push-to-talk is described by a vision model while you speak; exact equipment comes from the game. Screen capture can't see exclusive fullscreen: with DXVK (`d3d9.dll` + `dxvk.conf` next to the game, as in many mod lists) set `dxvk.allowFse = False`, or play in a borderless window.
 - **Actions.** Follow, stop, attack, open trade, give or take caps, sell or give items listed in the NPC's `goods:`, plus custom actions from [lore/actions.yaml](companion/lore/actions.yaml) built from the same safe steps.
 - **Models by role** (`dialogue`, `actions`, `lore`, `vision`), each with rotation and backup slots, from built-in providers (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, a local LM Studio / Ollama / llama.cpp server) or your own. Ready-made presets are in [companion/presets/](companion/presets/).
@@ -143,7 +144,7 @@ While the companion runs, http://127.0.0.1:8766 (localhost only, no internet nee
 | **Models** | presets, **providers** (address and key once, with a check button), **models by role** with rotation and backup slots |
 | **Voice** | your microphone and Whisper, the NPC voice engine and its settings, Russian stress marks |
 | **NPC behaviour** | who hears and answers, NPCs speaking first, what NPCs see, memory, rumours |
-| **Characters** | each NPC's lore entry edited field by field (file comments are kept), rewritten or drafted by the `lore` model; their voice sample and a test line; their memories of you; what the game knows of them |
+| **Characters** | each NPC's lore entry edited field by field (file comments are kept), rewritten or drafted by the `lore` model (built on their own lines from the game); their voice sample and a test line; their memories of you; what the game knows of them |
 | **Lore** | the library's files: edit, check, stubs from the game files, apply without a restart |
 | **System** | panel language, ports, and clearing NPC memories and rumours |
 
@@ -168,6 +169,7 @@ Without the game, in `companion\tools`:
 | `action_check.py` | action choices |
 | `lore_check.py` | the lore library against the game's files |
 | `lore_stub.py` | starter lore entries for NPCs from the game's files |
+| `lore_draft.py` | entries drafted by the `lore` model from what each NPC says in the game, with quest-stage `if`s; `--rewrite` checks existing entries against their lines (`--list`, `--dry-run` first; then `git diff lore/`); the rules it and the panel give the model: [lore/REWRITING.md](companion/lore/REWRITING.md) |
 
 Unit tests: `.venv\Scripts\python -m pytest`.
 
@@ -231,6 +233,7 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
   - `elevenlabs` — голоса из вашей библиотеки или клоны голосов игры.
 
   Ударения в русском берутся из `lore/stress.txt` и, по желанию, из RUAccent. Голоса звучат в игре от говорящего NPC (`tts.output: game`) или через звуковой выход компьютера.
+- **Свои реплики.** Реплики каждого NPC читаются из файлов игры (на языке игры) и цитируются в его промпте: несколько — для манеры речи, та, что игра дала бы ему на этой стадии квеста (Бартон Торн признаётся в подставе ровно тогда, когда она срабатывает), и то, что он говорил в игре на тему вашей реплики. Реплики из будущего по сюжету не попадают, пока до него не дошло. Количество — в `game_lines:`.
 - **Зрение.** Кадр в момент нажатия рации описывает модель зрения, пока вы говорите; точное снаряжение сообщает сама игра. Захват экрана не видит эксклюзивный полноэкранный режим: с DXVK (`d3d9.dll` + `dxvk.conf` рядом с игрой, как во многих сборках) поставьте `dxvk.allowFse = False` или играйте в окне без рамки.
 - **Действия.** Идти следом, остановиться, атаковать, открыть торговлю, дать или забрать крышки, продать или отдать предметы из `goods:` NPC, плюс свои действия из [lore/actions.yaml](companion/lore/actions.yaml), собранные из тех же безопасных шагов.
 - **Модели по ролям** (`dialogue`, `actions`, `lore`, `vision`), у каждой — ротация и резервные слоты; провайдеры встроенные (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Groq, Mistral, локальный LM Studio / Ollama / llama.cpp) или свои. Готовые пресеты — в [companion/presets/](companion/presets/).
@@ -332,7 +335,7 @@ server:
 | **Модели** | пресеты, **провайдеры** (адрес и ключ один раз, с кнопкой проверки), **модели по ролям** со слотами ротации и резервными |
 | **Голос** | микрофон и Whisper, движок озвучки NPC и его настройки, ударения в русском |
 | **Поведение** | кто слышит и отвечает, NPC заговаривают первыми, что NPC видят, память, слухи |
-| **Персонажи** | запись лора каждого NPC, редактируемая по полям (комментарии в файле сохраняются), переписывание или черновик от модели `lore`; образец голоса и тестовая фраза; что NPC помнит о вас; что о нём знает игра |
+| **Персонажи** | запись лора каждого NPC, редактируемая по полям (комментарии в файле сохраняются), переписывание или черновик от модели `lore` (по собственным репликам NPC из игры); образец голоса и тестовая фраза; что NPC помнит о вас; что о нём знает игра |
 | **Знания** | файлы библиотеки: правка, проверка, заготовки из файлов игры, применение без перезапуска |
 | **Система** | язык панели, порты, очистка памяти NPC и слухов |
 
@@ -357,6 +360,7 @@ server:
 | `action_check.py` | выбор действий |
 | `lore_check.py` | библиотеку знаний по файлам игры |
 | `lore_stub.py` | заготовки записей лора для NPC из файлов игры |
+| `lore_draft.py` | записи, которые пишет модель `lore` по репликам NPC из игры, с `if` по стадиям квестов; `--rewrite` сверяет существующие записи с репликами (сначала `--list`, `--dry-run`; потом `git diff lore/`); правила, которые получает модель: [lore/REWRITING.md](companion/lore/REWRITING.md) |
 
 Юнит-тесты: `.venv\Scripts\python -m pytest`.
 

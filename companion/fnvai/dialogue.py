@@ -15,8 +15,10 @@ from dataclasses import dataclass
 
 from .condition import travels_with_player
 from .conversation import addressed_in
+from .esm import form_key
 from .initiative import Acquaintance
 from .language import language_name
+from .lines import GameLinesConfig
 from .llm import ChatModel, Message, log_failure
 from .lore import Lore, NpcContext, QuestStates
 from .memory import Heard, Memories, MemoryConfig, ago
@@ -120,6 +122,7 @@ class Dialogue:
         self.lore = lore
         # In RAM and without gists unless given one: tests and --mock don't need more.
         self.memory = memory or Memories(history_turns * 3, config=MemoryConfig(keep=False, summarize=False))
+        self.game_lines = GameLinesConfig()  # how much of NPCs' own lines from the game (config.yaml)
         self.rumors: Rumors | None = None  # what NPCs heard about the player from others
         self._language = "en"
         self._summaries: set[asyncio.Task] = set()
@@ -248,8 +251,22 @@ class Dialogue:
         gone = [name for ref, name in recent.items() if ref not in dead_refs and ref not in around.present]
         return died, gone
 
+    def _own_words(self, npc: dict, quests: QuestStates | None, said: str) -> dict:
+        """This NPC's own lines from the game (lines.LineBook), as much as `game_lines` allows."""
+        book = self.lore.line_book if self.lore is not None else None
+        key = npc.get("base_key") or {}
+        if book is None or not key.get("mod"):
+            return {}
+        npc_key, states, wanted = form_key(key["mod"], int(key["id"])), quests or {}, self.game_lines
+        now = [line.text for line in book.now(npc_key, states, wanted.now)]
+        about = [(line.prompt, line.text) for line in book.about(npc_key, said, states, wanted.about, set(now))]
+        taken = set(now) | {text for _, text in about}
+        style = [text for text in book.style(npc_key, states, wanted.style) if text not in taken]
+        return {"now": now, "about": about, "style": style}
+
     def _system(self, npc: dict, player: dict | None, language: str, quests: QuestStates | None,
-                audience: list[dict], sight: str | None, around: Surroundings | None = None) -> str:
+                audience: list[dict], sight: str | None, around: Surroundings | None = None,
+                said: str = "") -> str:
         kin = {a["ref_id"]: relation for a, relation in self.kin(npc, audience)}
         player_name = _name(player, "the Courier")
 
@@ -282,7 +299,8 @@ class Dialogue:
         if self.lore is not None and travels_with_player(npc):
             along = self.lore.quests_seen(npc, self.memory.quest_news(npc["ref_id"]), quests or {})
         return build_system_prompt(npc, player, language, context, others, sight, fighting, rumors,
-                                   bodies, died, gone, self.memory.gists(npc["ref_id"]), along)
+                                   bodies, died, gone, self.memory.gists(npc["ref_id"]), along,
+                                   self._own_words(npc, quests, said))
 
     async def reply(self, npc: dict, player: dict | None, text: str, language: str,
                     quests: QuestStates | None = None, audience: list[dict] | None = None,
@@ -294,7 +312,7 @@ class Dialogue:
         self._now(player, language)
         self._record(audience, self._heard(PLAYER_REF, player_name, _name(npc, "?"), text))
         answer = await self._complete(
-            self._messages(npc, self._system(npc, player, language, quests, audience, sight, around)),
+            self._messages(npc, self._system(npc, player, language, quests, audience, sight, around, text)),
             _name(npc, ""))
         self._record(audience, self._heard(npc["ref_id"], _name(npc, "?"), player_name, answer))
         return answer
@@ -356,7 +374,7 @@ class Dialogue:
         lines = [h for h in self.memory.lines(me)
                  if (h.speaker_ref == PLAYER_REF and h.speaker == name) or (h.speaker_ref == me and h.addressee == name)]
         gists = self.memory.gists(me)
-        alone = not (player or {}).get("world")  # their own world: every gist is about them
+        alone = not (player or {}).get("shared")  # their own world: every gist is about them
         met = bool(lines) or (bool(gists) if alone else any(name in g for g in gists))
         hours = [h.hours for h in lines if h.hours is not None]
         return Acquaintance(met, max(hours) if hours else None)

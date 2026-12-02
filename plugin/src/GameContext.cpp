@@ -17,6 +17,7 @@ namespace fnvai
 	{
 		unsigned int g_codePage = 1251;
 
+		ConditionEval g_getStage = nullptr;
 		ConditionEval g_getStageDone = nullptr;
 		ConditionEval g_getQuestCompleted = nullptr;
 		ConditionEval g_getQuestRunning = nullptr;
@@ -406,8 +407,10 @@ namespace fnvai
 		return counts;
 	}
 
-	void SetQuestConditions(ConditionEval stageDone, ConditionEval completed, ConditionEval running)
+	void SetQuestConditions(ConditionEval stageDone, ConditionEval completed, ConditionEval running,
+		ConditionEval stage)
 	{
+		g_getStage = stage;
 		g_getStageDone = stageDone;
 		g_getQuestCompleted = completed;
 		g_getQuestRunning = running;
@@ -505,6 +508,8 @@ namespace fnvai
 				{"done", std::move(done)},
 				{"completed", Evaluate(g_getQuestCompleted, quest)},
 				{"running", Evaluate(g_getQuestRunning, quest)},
+				// The stage it is at now (GetStage): what the game's own dialogue conditions test.
+				{"stage", static_cast<int>(ValueOf(g_getStage, quest))},
 			});
 			auto entry = std::find_if(objectives.begin(), objectives.end(),
 				[quest](const auto& o) { return o.first == quest; });

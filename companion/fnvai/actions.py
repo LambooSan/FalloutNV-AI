@@ -25,7 +25,8 @@ log = logging.getLogger(__name__)
 
 DESCRIPTIONS = {
     "none": "Do nothing special; just keep talking or go about your business.",
-    "follow": "Start following {player}: you just agreed to come along, escort or join them.",
+    "follow": "Start following {player}: you just agreed to come along, escort or join them, gladly or not "
+              "(giving in to a threat is agreeing too). Not when you refused or put it off.",
     "stay": "Stay put right here: you agreed to wait for {player} here, or to sit down / take a seat "
             "(you'll sit if there's a seat nearby). Not for leaving, and not when {player} told you to stop "
             "following them or leave them alone: agreeing to that is stop, even if you say you'll stand here. "

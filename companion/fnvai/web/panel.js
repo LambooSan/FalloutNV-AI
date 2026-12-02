@@ -334,6 +334,13 @@ const SECTIONS = {
       {k: "wait_seconds", label: tr("Wait for the description, s", "Ждать описание, с"), num: true, step: 0.5},
       {k: "timeout_seconds", label: tr("Model timeout, s", "Таймаут модели, с"), num: true},
     ]},
+    {path: "game_lines", title: tr("NPCs' own lines from the game", "Реплики NPC из игры"),
+     about: tr("Read from the game's files: quoted in each NPC's prompt so they keep their voice and say what the game would at this point of their story. Each adds a few dozen tokens; 0 = off.",
+               "Берутся из файлов игры и цитируются в промпте NPC: чтобы он говорил своим голосом и то, что сказал бы по сюжету в этот момент. Каждая — несколько десятков токенов; 0 = выкл."), fields: [
+      {k: "style", label: tr("How they talk", "Манера речи"), num: true},
+      {k: "now", label: tr("Where their story stands", "Сейчас по сюжету"), num: true},
+      {k: "about", label: tr("On what you said", "По теме реплики"), num: true},
+    ]},
     {path: "memory", title: tr("NPC memory", "Память NPC"), about: tr("Kept in cache/fnvai.db, per player character (in co-op: the host's). Loading a save forgets what came after it.",
                                                                      "Хранится в cache/fnvai.db, отдельно для каждого персонажа (в коопе — хоста). Загрузка сейва забывает то, что было после него."), fields: [
       {k: "keep", label: tr("Remember across restarts", "Помнить между перезапусками"), bool: true},
@@ -1236,8 +1243,8 @@ function renderProfile() {
   $("ch-ask-go").onclick = (ev) => busy(ev.target, async () => {
     ev.target.textContent = tr("Thinking…", "Думаю…");
     try {
-      const {proposal} = await api("/api/characters/ask", {edid: c.edid, entry: entryOf(f), instruction: $("ch-ask").value}, 180000);
-      ch.proposal = proposal; renderProposal();
+      const {proposal, warnings} = await api("/api/characters/ask", {edid: c.edid, entry: entryOf(f), instruction: $("ch-ask").value}, 180000);
+      ch.proposal = proposal; ch.warnings = warnings || []; renderProposal();
     } finally { ev.target.textContent = proposeLabel; }
   });
   renderProposal(); sync();
@@ -1323,6 +1330,7 @@ function renderProposal() {
   if (!ch.proposal) { box.innerHTML = ""; return; }
   const next = formOf({...entryOf(ch.form), ...ch.proposal});
   box.innerHTML = `<div class="stack">
+    ${(ch.warnings || []).map(w => `<div style="color: var(--err)">${esc(w)} ${tr("— see lore/REWRITING.md", "— см. lore/REWRITING.md")}</div>`).join("")}
     <div class="muted">${tr("The model's proposal:", "Предложение модели:")} <ins style="color: var(--ok); text-decoration: none">${tr("added", "новое")}</ins> ${tr("and", "и")} <del style="color: var(--err)">${tr("removed", "убранное")}</del>. ${tr("What you accept goes into the form; you save it yourself.", "Принятое попадёт в форму — сохраните его сами.")}</div>
     <div><h2 style="margin-bottom: 6px">${tr("Bio", "Биография")}</h2><div class="diff">${wordDiff(bioText(ch.form.bio), bioText(next.bio))}</div></div>
     <div><h2 style="margin-bottom: 6px">${tr("Manner of speech", "Манера речи")}</h2><div class="diff">${wordDiff(ch.form.speech, next.speech)}</div></div>

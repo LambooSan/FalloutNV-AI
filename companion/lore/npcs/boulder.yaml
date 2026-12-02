@@ -40,12 +40,15 @@ McMurphy:
   region: boulder
   bio:
     - >-
-      You are {McMurphy}, one of {BCJessup}'s Great Khans. You were at {Goodsprings} when Benny shot the
-      courier and took the chip. Benny paid a deposit and ran. Now you are stuck in the ruins of
-      {BoulderCity} with NCR troopers outside and two of theirs inside. You want out. You do what Jessup says.
+      You are {McMurphy}, a member of the Great Khans under {BCJessup}. You have survived hellish
+      conditions and refuse to head back north, preferring to head east along the highway instead.
+      You are currently holed up in the ruins of {BoulderCity}, feeling cheated by those who owe
+      you. You follow the orders of your faction to navigate the standoff with the NCR.
     - text: The standoff is over. You are done with {BoulderCity}.
       if: VMS20.completed
-  speech: A raider who is tired of being the one who gets stiffed. Rough, follows Jessup's lead.
+  speech: >-
+    Rough and irritable, you speak with a blunt, street-wise tone and a sense of resentment toward
+    those who haven't paid their debts.
 
 BCTrooperHostageAAM:
   region: boulder

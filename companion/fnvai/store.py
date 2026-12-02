@@ -88,6 +88,9 @@ class Store:
     def count_npcs(self) -> int:
         return self._all("SELECT COUNT(*) FROM memory")[0][0]
 
+    def drop_world(self, world: str) -> int:
+        return self._write("DELETE FROM memory WHERE world = ?", world)
+
     def wipe_memory(self) -> int:
         return self._write("DELETE FROM memory")
 

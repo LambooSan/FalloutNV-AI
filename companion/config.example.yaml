@@ -186,6 +186,13 @@ rumors:
 # How many past exchanges with each NPC are kept in the prompt.
 history_turns: 10
 
+# NPCs' own lines from the game (read from its .esm files, cached in cache/line_book.json), quoted in their
+# prompt. Each adds a few dozen tokens; 0 turns that kind off.
+game_lines:
+  style: 4                         # lines that show how they talk (only ones that may be said at this point)
+  now: 2                           # what they'd say at this point of their story, by quest stage (an ambush...)
+  about: 3                         # their lines on what you just said
+
 # What NPCs remember beyond that, in cache/fnvai.db, per player character (in co-op: the host's).
 memory:
   keep: true                       # remember across companion restarts; loading a save forgets what came after it

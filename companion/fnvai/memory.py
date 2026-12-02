@@ -62,7 +62,31 @@ class _Npc:
 
 
 def _folder_name(player: str) -> str:
-    return re.sub(r"[^\w\-]", "_", player) or "_"
+    return re.sub(r"[^\w\-]", "_", player.strip()) or "_"
+
+
+def merge_world(store: Store, old: str, new: str) -> int:
+    """Moves every NPC's memories of world `old` into `new` (both as kept: _folder_name), merging with
+    what `new` already holds: lines and gists in game-time order, quest news added. Returns how many NPCs.
+    For a world kept under the wrong name: a player name with a space around it, co-op's name for it."""
+    if old == new:
+        return 0
+    moved = 0
+    for ref in store.npc_refs(old):
+        theirs = _read(store.npc(old, ref) or {})
+        mine = _read(store.npc(new, ref) or {})
+
+        def by_time(items):
+            return sorted(items, key=lambda x: x.hours if x.hours is not None else float("-inf"))
+
+        merged = _Npc(by_time(mine.lines + theirs.lines), by_time(mine.gists + theirs.gists),
+                      {**theirs.who, **mine.who}, list(dict.fromkeys(mine.quests + theirs.quests)))
+        store.put_npc(new, ref, _data(merged))
+        moved += 1
+    store.drop_world(old)
+    if moved:
+        log.info("memory: %d NPCs' memories of %r moved into %r", moved, old, new)
+    return moved
 
 
 def ago(hours: float) -> str:
@@ -100,11 +124,22 @@ class Memories:
     def _world(self) -> str:
         return _folder_name(self.player)
 
+    def _adopt_old_names(self) -> None:
+        """Memories kept before names were trimmed: " Name" was filed as "_Name". Moved over once."""
+        if self._store is None:
+            return
+        world = self._world()
+        for old in (f"_{world}", f"{world}_", f"_{world}_"):
+            if old in self._store.worlds():
+                merge_world(self._store, old, world)
+
     def use(self, player: str, hours: float | None) -> None:
         """Whose game this is and what time it is; another character has their own memories."""
+        player = (player or "").strip()
         if player and player != self.player:
             self._npcs.clear()
             self.player = player
+            self._adopt_old_names()
         if hours is not None:
             self.hours = hours
 

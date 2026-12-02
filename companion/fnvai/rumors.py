@@ -174,11 +174,20 @@ class Rumors:
         self._store = store
         self.config = config or RumorsConfig()
         self._all: dict[str, list[Rumor]] = {}  # player name -> rumours about them
-        for player, items in (store.rumors() if store is not None else {}).items():
+        kept = store.rumors() if store is not None else {}
+        for player, items in kept.items():
+            name = player.strip()  # kept before names were trimmed: " Name" and "Name" are one player
             try:
-                self._all[player] = _add_up(player, [_read(r) for r in items])
+                read = [_read(r) for r in items]
             except (ValueError, TypeError, KeyError) as error:
                 log.warning("rumours: could not read those about %s (%s); starting afresh", player, error)
+                continue
+            mine = self._all.get(name, [])
+            self._all[name] = _add_up(name, sorted(mine + read, key=lambda r: r.hours))
+        for player in [p for p in kept if p != p.strip()]:
+            log.info("rumours about %r now under %r", player, player.strip())
+            store.put_rumors(player, [])
+            self._save(player.strip())
 
     def _save(self, *players: str) -> None:
         """Keeps what changed: the rumours about `players`, the newest max_kept of each."""

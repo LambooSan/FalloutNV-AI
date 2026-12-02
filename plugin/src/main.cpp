@@ -1551,7 +1551,8 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	};
 	g_isKeyPressed = evalOf("IsKeyPressed");
 	fnvai::SetEscortLookup(EscortOf);
-	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"));
+	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"),
+		evalOf("GetStage"));
 	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"),
 		evalOf("GetSitting"), evalOf("GetActorValue"), evalOf("GetPlayerTeammate"));
 	fnvai::SetFactionConditions(evalOf("GetReputation"), evalOf("GetReputationThreshold"),
