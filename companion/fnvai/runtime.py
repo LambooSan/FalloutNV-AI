@@ -99,6 +99,7 @@ class Runtime:
         self.store: Store | None = None  # memories and rumours, cache/fnvai.db (None: in RAM only)
         self.floor = Floor()  # who each NPC talks with, across every connected game (party.py)
         self.errands = Errands()  # co-op: steps run in another player's game, waited for
+        self.dead: dict[str, set[int]] = {}  # co-op world -> the host's ids of NPCs known dead there
         self._game: tuple | None = None  # (data_dir, send, game_audio) for a speech engine built later
         self._tasks: set[asyncio.Task] = set()
 

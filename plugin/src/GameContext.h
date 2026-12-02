@@ -68,6 +68,10 @@ namespace fnvai
 		ConditionEval factionMurder, ConditionEval enemyOfFaction);
 	// GetCurrentAIProcedure, GetHealthPercentage and GetSleeping: DescribeActor's "ai_procedure", "health"
 	// and "sleeping".
+	// Who the plugin keeps on a follow / stay / sleep package ("follow", "stay", "sleep"; null: nobody):
+	// reported with every actor as "escort", the game's own word on it (see ARCHITECTURE.md).
+	using EscortLookup = const char* (*)(UInt32 refId);
+	void SetEscortLookup(EscortLookup lookup);
 	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,
 		ConditionEval sleeping);
 	std::vector<TESFaction*> FactionsOf(TESObjectREFR* ref);

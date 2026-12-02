@@ -6,6 +6,7 @@ import socket
 
 import numpy as np
 
+from fnvai import PROTOCOL_VERSION
 from fnvai.config import Config
 from fnvai.dialogue import Dialogue
 from fnvai.llm import MockModel
@@ -41,7 +42,7 @@ class Game:
                 break
             except OSError:
                 await asyncio.sleep(0.05)
-        game.send({"type": "hello", "protocol": 1, "language_probe": {"caps_name": "Бутылочная крышка"}})
+        game.send({"type": "hello", "protocol": PROTOCOL_VERSION, "language_probe": {"caps_name": "Бутылочная крышка"}})
         if coop is not None:
             game.send({"type": "coop", "state": coop})
         await game.writer.drain()

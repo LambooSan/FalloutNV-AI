@@ -64,6 +64,10 @@ NOTICES = {
     "mute": {"ru": "{name} не умеет говорить", "en": "{name} can't talk"},
     "nobody": {"ru": "Рядом некому ответить", "en": "Nobody around to answer"},
     "busy": {"ru": "{name} занят разговором с {who}", "en": "{name} is talking with {who}"},
+    "old_plugin": {"ru": "FNVAI: обновите FNVAI.dll (плагин {plugin}, компаньон {companion})",
+                   "en": "FNVAI: update FNVAI.dll (plugin {plugin}, companion {companion})"},
+    "old_companion": {"ru": "FNVAI: обновите компаньон (плагин {plugin}, компаньон {companion})",
+                      "en": "FNVAI: update the companion (plugin {plugin}, companion {companion})"},
     "player_lacks_caps": {"ru": "Не хватает крышек", "en": "Not enough caps"},
     "player_lacks_item": {"ru": "У вас этого нет", "en": "You don't have that"},
     "player_wears_item": {"ru": "Это надето на вас: снимите, если хотите отдать",
@@ -171,7 +175,8 @@ class GameSession:
         self._write_lock = asyncio.Lock()
         self._push_to_talk: dict | None = None  # the ptt_start message while the key is held
         self._seen_alive: dict[int, str] = {}  # ref -> name of NPCs seen alive this session
-        self._known_dead: set[int] = set()
+        self._known_dead: set[int] = set()  # a game of its own; in co-op the world's set (_dead)
+        self.protocol = 0  # the plugin's protocol version, from its hello
         self._initiative = Initiative(runtime.config.initiative)
         self._talking = 0  # replies and openings under way
         self._last_line = float("-inf")  # when someone last spoke or the player pressed push-to-talk
@@ -204,6 +209,40 @@ class GameSession:
                 log.warning("this game can't play NPC voices and is on another computer: subtitles only")
             self._voices = (speech, player)
         return self._voices[1]
+
+    @property
+    def authority(self) -> bool:
+        """This game's word on the world counts (ARCHITECTURE.md): its own world, or the co-op host's.
+        A friend's game mirrors the host's: what it reports of NPCs, quests and saves is only a copy."""
+        return self.coop.get("role") != "friend"
+
+    def _dead(self) -> set[int]:
+        """NPCs known dead: this game's own, or in co-op the world's (one death, one notice, whoever saw it)."""
+        world = self.world
+        return self._runtime.dead.setdefault(world, set()) if world else self._known_dead
+
+    def _reconcile_escorts(self, message: dict) -> None:
+        """Who follows, waits or sleeps is the game's to say (the plugin keeps them on those packages and in
+        the save): its report on each actor ("escort") replaces what the companion thought."""
+        if self._actions is None or not self.authority:
+            return
+        hours = game_hours(message.get("player") or {})
+        for actor in [message.get("npc")] + list(message.get("nearby") or []):
+            if not isinstance(actor, dict) or not actor.get("ref_id") or "escort" not in actor:
+                continue  # an older plugin doesn't say: the companion's own idea stands
+            ref, escort = host_ref(actor) or actor["ref_id"], actor["escort"]
+            following, staying = ref in self._actions.following, ref in self._actions.staying
+            if escort == "follow" and not following:
+                self._actions.following.add(ref)
+                self._actions.staying.discard(ref)
+            elif escort in ("stay", "sleep") and not staying:
+                self._actions.staying.add(ref)
+                self._actions.following.discard(ref)
+            elif escort is None and (following or staying) and not actor.get("in_combat"):
+                self._actions.following.discard(ref)
+                self._actions.staying.discard(ref)
+            if escort == "sleep" and ref not in self._actions.asleep and hours is not None:
+                self._actions.fell_asleep(ref, hours, (following, staying))
 
     @property
     def world(self) -> str | None:
@@ -255,6 +294,7 @@ class GameSession:
     async def handle(self, message: dict) -> None:
         kind = message.get("type")
         self._world(message)
+        self._reconcile_escorts(message)
         if kind == "game_loaded":
             self._near.forget()
         else:
@@ -279,7 +319,7 @@ class GameSession:
             self._dialogue.load_game(player)
             self._seen_alive.clear()
             self._quests_before = None  # this save's quests are its own starting point
-            self._known_dead.clear()
+            self._dead().clear()
             if self._actions is not None:
                 self._actions.forget_all()
                 # Who follows or waits in this save: the plugin keeps it in the save, and leads them.
@@ -336,8 +376,12 @@ class GameSession:
         await self.send({"type": "notice", "text": texts.get(self.language, texts["en"]).format(**values)})
 
     async def _on_hello(self, message: dict) -> None:
-        if message.get("protocol") != PROTOCOL_VERSION:
-            log.warning("plugin speaks protocol %s, companion %s", message.get("protocol"), PROTOCOL_VERSION)
+        self.protocol = message.get("protocol") if isinstance(message.get("protocol"), int) else 0
+        if self.protocol != PROTOCOL_VERSION:
+            log.warning("plugin speaks protocol %s, companion %s: update the %s", self.protocol, PROTOCOL_VERSION,
+                        "plugin (FNVAI.dll)" if self.protocol < PROTOCOL_VERSION else "companion")
+            await self.notice("old_plugin" if self.protocol < PROTOCOL_VERSION else "old_companion",
+                              plugin=self.protocol, companion=PROTOCOL_VERSION)
         probe = message.get("language_probe") or {}
         self._probe = probe
         self.language = detect_language(probe, self._config.language)
@@ -465,8 +509,8 @@ class GameSession:
         for actor in living:
             if actor.get("kind") == "npc" and actor.get("name"):
                 self._seen_alive[actor["ref_id"]] = actor["name"]
-            if actor["ref_id"] in self._known_dead:  # got back up (resurrected, or only knocked out)
-                self._known_dead.discard(actor["ref_id"])
+            if host_ref(actor) in self._dead():  # got back up (resurrected, or only knocked out)
+                self._dead().discard(host_ref(actor))
                 name = actor.get("name") or "?"
                 log.info("%s is alive again", name)
                 if self._dialogue.rumors is not None:
@@ -475,7 +519,7 @@ class GameSession:
                 self._dialogue.note_all([a["ref_id"] for a in living if a["ref_id"] != actor["ref_id"]],
                                         f"{name} is alive after all: they got back up and stand here.")
         fresh = [b for b in message.get("bodies") or []
-                 if b.get("ref_id") in self._seen_alive and b["ref_id"] not in self._known_dead]
+                 if b.get("ref_id") in self._seen_alive and host_ref(b) not in self._dead()]
         player = message.get("player") or {}
         hours = game_hours(player)
         if self._dialogue.rumors is not None and hours is not None:
@@ -484,7 +528,7 @@ class GameSession:
         following = self._actions.following if self._actions is not None else set()
         witnesses = [a for a in living if not in_party(a, following)]
         for body in fresh:
-            self._known_dead.add(body["ref_id"])
+            self._dead().add(host_ref(body))
             name = self._seen_alive[body["ref_id"]]
             log.info("%s is dead", name)
             self._dialogue.note_all([a["ref_id"] for a in living], f"{name} was killed here.")
@@ -530,18 +574,21 @@ class GameSession:
                 await self.notice("nobody")
             return
         npc, player = scene.target, message.get("player")
-        if self._actions is not None and npc.get("follows_player") and npc["ref_id"] not in self._actions.following:
+        key = host_ref(npc) or npc["ref_id"]  # the companion's notes on an NPC go by the host's id
+        # An older plugin doesn't report "escort" (_reconcile_escorts): guessed from the package they run.
+        guess = self._actions is not None and self.authority and "escort" not in npc
+        if guess and npc.get("follows_player") and key not in self._actions.following:
             log.info("%s follows the player in the game: counted as following", npc.get("name"))
-            self._actions.following.add(npc["ref_id"])
-            self._actions.staying.discard(npc["ref_id"])
-        elif (self._actions is not None and "follows_player" in npc and not npc["follows_player"]
-              and not npc.get("in_combat") and npc["ref_id"] in self._actions.following):
+            self._actions.following.add(key)
+            self._actions.staying.discard(key)
+        elif (guess and "follows_player" in npc and not npc["follows_player"]
+              and not npc.get("in_combat") and key in self._actions.following):
             # Another mod's package took them away (the plugin gives ours back only to those it was told
             # to lead): not following any more, so asking them along again works.
             log.info("%s no longer follows the player in the game: counted as not following", npc.get("name"))
-            self._actions.following.discard(npc["ref_id"])
-        if self._actions is not None and self._actions.state(npc["ref_id"]):
-            npc = {**npc, "with_player": self._actions.state(npc["ref_id"])}
+            self._actions.following.discard(key)
+        if self._actions is not None and self._actions.state(key):
+            npc = {**npc, "with_player": self._actions.state(key)}
         self._partner = (npc["ref_id"], time.monotonic())
         self._player_name = (player or {}).get("name") or self._player_name
         quests = parse_quest_states(message.get("quests"))
@@ -682,18 +729,19 @@ class GameSession:
         own = {a.id: a for a in context.actions}
         steps: list[tuple[dict, _Step]] = []
         ref = npc["ref_id"]
+        key = host_ref(npc) or ref  # their sleep and rests are noted by the host's id (ARCHITECTURE.md)
         if hours is not None and self._actions is not None:
             for c in choices:
                 rested = False
                 if c.action == "sleep":
-                    self._actions.fell_asleep(ref, hours)
-                    self._actions.resting.pop(ref, None)
-                elif c.action in ("follow", "stay", "stop", "attack") and ref in self._actions.asleep:
-                    rested = self._actions.woke_up(ref, hours) >= RESTED_HOURS  # woken and told what to do
-                elif c.action in ("follow", "stop", "attack") and ref in self._actions.resting:
-                    rested = hours - self._actions.resting.pop(ref) >= REST_STOP_HOURS  # end of a rest stop
+                    self._actions.fell_asleep(key, hours)
+                    self._actions.resting.pop(key, None)
+                elif c.action in ("follow", "stay", "stop", "attack") and key in self._actions.asleep:
+                    rested = self._actions.woke_up(key, hours) >= RESTED_HOURS  # woken and told what to do
+                elif c.action in ("follow", "stop", "attack") and key in self._actions.resting:
+                    rested = hours - self._actions.resting.pop(key) >= REST_STOP_HOURS  # end of a rest stop
                 if c.action == "stay":
-                    self._actions.resting[ref] = hours
+                    self._actions.resting[key] = hours
                 if rested:
                     steps.append(({"action": "rest_up"}, _Step(Choice("rest_up"), player_name)))
         for c in choices:
@@ -723,6 +771,12 @@ class GameSession:
             return None
         host = next((s for s in list(self._runtime.sessions)
                      if s is not self and s.world == self.world and s.coop.get("role") == "host"), None)
+        if host is not None and min(host.protocol, self.protocol) < 2:
+            if not self._warned_no_host:
+                log.warning("co-op: the host's or %s's FNVAI.dll is older than protocol 2: what NPCs do for %s "
+                            "happens in their game only", self._player_name, self._player_name)
+            self._warned_no_host = True
+            return None
         if host is None and not self._warned_no_host:
             self._warned_no_host = True
             log.warning("co-op: the host's game isn't connected to this companion, so what NPCs do for %s happens "
@@ -871,8 +925,8 @@ class GameSession:
         """Companions in bed get up by themselves: after a night's sleep (rested and healed), or when a fight
         breaks out. Then they go back to what they did before (follow, wait). Only those the player is near:
         someone left asleep elsewhere gets up once the player is back."""
-        if self._actions is None or not self._actions.asleep:
-            return
+        if self._actions is None or not self._actions.asleep or not self.authority:
+            return  # a friend's game: the host's wakes them (the NPC lives there)
         hours = game_hours(message.get("player") or {})
         if hours is None:
             return
@@ -896,6 +950,8 @@ class GameSession:
     def _watch_quests(self, message: dict) -> None:
         """Companions with the player see their quests move on: started, objectives, journal, done.
         Only that much they know of them; what happened before they joined, they weren't there for."""
+        if not self.authority:
+            return  # a friend's quests mirror the host's: their news is the host's game's to tell
         now = parse_quest_states(message.get("quests"))
         before, self._quests_before = self._quests_before, now
         if before is None:

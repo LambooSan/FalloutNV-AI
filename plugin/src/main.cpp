@@ -37,7 +37,8 @@ namespace
 	void AdoptFollowers(const fnvai::json& actors);  // keeping followers following, below
 
 	constexpr UInt32 kPluginVersion = 1;
-	constexpr int kProtocolVersion = 1;
+	// 2: action results carry step_id and count (halves of co-op deals), actors carry escort.
+	constexpr int kProtocolVersion = 2;
 
 	// Where our script commands (AISay) are registered. Not the xNVSE example's shared 0x2000:
 	// New Vegas Co-op registers its "Coop" command there, and two commands on one opcode break one
@@ -511,6 +512,15 @@ namespace
 	void NewGameNoFollowers(void*)
 	{
 		g_escorted.clear();
+	}
+
+	// The package the plugin keeps `refId` on, as the companion names it; null for nobody.
+	const char* EscortOf(UInt32 refId)
+	{
+		const auto it = g_escorted.find(refId);
+		if (it == g_escorted.end())
+			return nullptr;
+		return it->second == kFollowPlayerPackageId ? "follow" : it->second == kSleepPackageId ? "sleep" : "stay";
 	}
 
 	fnvai::json EscortedList()
@@ -1540,6 +1550,7 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 		return info ? info->eval : nullptr;
 	};
 	g_isKeyPressed = evalOf("IsKeyPressed");
+	fnvai::SetEscortLookup(EscortOf);
 	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"));
 	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"),
 		evalOf("GetSitting"), evalOf("GetActorValue"), evalOf("GetPlayerTeammate"));

@@ -38,6 +38,7 @@ namespace fnvai
 		ConditionEval g_getCurrentAIProcedure = nullptr;
 		ConditionEval g_getHealthPercentage = nullptr;
 		ConditionEval g_getSleeping = nullptr;
+		EscortLookup g_escortOf = nullptr;
 		constexpr int kSleepStateAsleep = 3;  // GetSleeping: 0 awake .. 3 asleep, 4 wants to wake up
 		// GetReputation / AddReputation index, as the game's own scripts use it.
 		constexpr UInt32 kInfamy = 0;
@@ -612,6 +613,11 @@ namespace fnvai
 		g_getPCEnemyofFaction = enemyOfFaction;
 	}
 
+	void SetEscortLookup(EscortLookup lookup)
+	{
+		g_escortOf = lookup;
+	}
+
 	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,
 		ConditionEval sleeping)
 	{
@@ -789,6 +795,11 @@ namespace fnvai
 		// companion talks about the host's one, which every player's game knows.
 		if (const UInt32 hostRef = coop::HostRefOf(ref->refID); hostRef != ref->refID)
 			result["host_ref"] = hostRef;
+		if (g_escortOf)
+		{
+			const char* escort = g_escortOf(ref->refID);
+			result["escort"] = escort ? fnvai::json(escort) : fnvai::json(nullptr);
+		}
 
 		if (isNpc)
 		{

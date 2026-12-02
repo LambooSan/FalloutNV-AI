@@ -1,3 +1,3 @@
 """Companion process for the FNVAI Fallout: New Vegas mod."""
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # see ARCHITECTURE.md, "Protocol"

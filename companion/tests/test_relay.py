@@ -6,6 +6,7 @@ import socket
 
 import numpy as np
 
+from fnvai import PROTOCOL_VERSION
 from fnvai import remote, server as server_module
 from fnvai.config import Config
 from fnvai.dialogue import Dialogue
@@ -117,7 +118,7 @@ async def test_a_friend_talks_through_the_relay_and_the_server_hears_their_micro
     config, companion = await _companion(voice)
     relay, listening, game = await _relay(config.server.port, "", recorder, tmp_path)
     try:
-        game.send({"type": "hello", "protocol": 1, "language_probe": {"caps_name": "Бутылочная крышка"},
+        game.send({"type": "hello", "protocol": PROTOCOL_VERSION, "language_probe": {"caps_name": "Бутылочная крышка"},
                    "data_dir": "C:/friend/only/has/this", "audio": True})
         game.send({"type": "ptt_start", "request_id": 7, "npc": {"ref_id": 42, "name": "Санни Смайлс"}})
         game.send({"type": "ptt_stop"})
@@ -182,7 +183,7 @@ async def test_a_game_from_another_computer_needs_the_token(monkeypatch):
         assert await asyncio.wait_for(intruder.reader.readline(), timeout=5) == b""  # and closed
 
         friend = Line(*await _connect(config.server.port))
-        friend.send({"type": "hello", "protocol": 1, "token": "s3cret", "relay": {"protocol": 1}})
+        friend.send({"type": "hello", "protocol": PROTOCOL_VERSION, "token": "s3cret", "relay": {"protocol": remote.RELAY_PROTOCOL}})
         assert (await friend.receive())["type"] == "relay_setup"
         friend.writer.close()
     finally:

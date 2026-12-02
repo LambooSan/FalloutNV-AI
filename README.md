@@ -21,6 +21,8 @@ The mod has two parts that talk over `127.0.0.1:8765` using newline-delimited JS
 | [plugin/](plugin/) | 32-bit xNVSE plugin (C++) | Reads game state (the NPC, who is nearby, quests, reputation, the player's condition, equipment), sends it to the companion, plays NPC voices positioned at the speaker, and runs NPC actions. Kept deliberately thin: it executes only a fixed whitelist of game commands. |
 | [companion/](companion/) | 64-bit Python process | Speech recognition, prompts and lore, language models (any OpenAI-compatible endpoint, cloud or local), NPC voices, vision, action selection, memory and rumours, and a settings panel in the browser. |
 
+Who owns which data (the game owns the world, the companion NPCs' minds, each player their own game), how co-op games share one companion, and the full message protocol: [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ### Features
 
 - **Talk by voice.** Hold push-to-talk (default `B`), speak, release. Whisper transcribes, primed with local names. Shouting or whispering is noticed, relative to your usual level.
@@ -206,6 +208,8 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
 |---|---|---|
 | [plugin/](plugin/) | 32-битный плагин xNVSE (C++) | Читает состояние игры (NPC, кто рядом, квесты, репутация, состояние игрока, снаряжение), отправляет его компаньону, проигрывает голоса NPC из точки, где стоит говорящий, и выполняет действия NPC. Намеренно тонкий: исполняет только фиксированный белый список игровых команд. |
 | [companion/](companion/) | 64-битный процесс на Python | Распознавание речи, промпты и лор, языковые модели (любой OpenAI-совместимый сервер, облачный или локальный), голоса NPC, зрение, выбор действий, память и слухи, панель настроек в браузере. |
+
+Кому принадлежат какие данные (миром владеет игра, разумом NPC — компаньон, своей игрой — каждый игрок), как кооп-игры делят один компаньон, и полный протокол сообщений: [ARCHITECTURE.md](ARCHITECTURE.md) (на английском).
 
 ### Возможности
 

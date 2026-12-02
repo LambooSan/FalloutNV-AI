@@ -2,6 +2,7 @@ import asyncio
 import json
 import socket
 
+from fnvai import PROTOCOL_VERSION
 from fnvai.config import Config
 from fnvai.dialogue import Dialogue
 from fnvai.llm import MockModel
@@ -65,7 +66,7 @@ async def _start(voice=None):
     async def receive() -> dict:
         return json.loads(await asyncio.wait_for(reader.readline(), timeout=5))
 
-    send({"type": "hello", "protocol": 1, "language_probe": {"caps_name": "Бутылочная крышка"}})
+    send({"type": "hello", "protocol": PROTOCOL_VERSION, "language_probe": {"caps_name": "Бутылочная крышка"}})
     return server, writer, send, receive
 
 
@@ -149,7 +150,7 @@ async def test_what_npcs_see_reaches_the_prompt():
     try:
         reader, writer = await _connect(config.server.port)
         player = {"name": "Курьер", "wearing": ["Комбинезон Убежища 21"], "weapon": "Винтовка", "weapon_out": True}
-        for message in ({"type": "hello", "protocol": 1},
+        for message in ({"type": "hello", "protocol": PROTOCOL_VERSION},
                         {"type": "ptt_start", "request_id": 1, "npc": {"ref_id": 42, "name": "Санни"},
                          "player": player, "window": 0},
                         {"type": "ptt_stop"}):
@@ -175,7 +176,7 @@ async def test_gear_handed_over_in_the_exchange_screen_is_remembered():
     try:
         reader, writer = await _connect(config.server.port)
         sammy = {"ref_id": 0x10A0C2, "name": "Сэмми"}
-        for message in ({"type": "hello", "protocol": 1},
+        for message in ({"type": "hello", "protocol": PROTOCOL_VERSION},
                         {"type": "player_say", "request_id": 1, "text": "Держи броню, надевай.",
                          "npc": sammy, "player": {"name": "Курьер"}},
                         {"type": "exchange_done", "ref_id": 0x10A0C2, "opened": True,
@@ -201,7 +202,7 @@ async def test_barter_in_the_game_menu_is_remembered_by_the_merchant():
     try:
         reader, writer = await _connect(config.server.port)
         chet = {"ref_id": 0x104C79, "name": "Чет"}
-        for message in ({"type": "hello", "protocol": 1},
+        for message in ({"type": "hello", "protocol": PROTOCOL_VERSION},
                         {"type": "player_say", "request_id": 1, "text": "Мир? Я у тебя что-нибудь куплю.",
                          "npc": chet, "player": {"name": "Курьер"}},
                         {"type": "barter_done", "ref_id": 0x104C79, "caps_change": -120}):
@@ -225,7 +226,7 @@ async def test_player_say_round_trip():
         def send(message: dict) -> None:
             writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
 
-        send({"type": "hello", "protocol": 1, "language_probe": {"caps_name": "Крышка"}})
+        send({"type": "hello", "protocol": PROTOCOL_VERSION, "language_probe": {"caps_name": "Крышка"}})
         send({"type": "player_say", "request_id": 7, "text": "Привет",
               "npc": {"ref_id": 42, "name": "Санни Смайлс", "kind": "npc"}})
         await writer.drain()
@@ -248,7 +249,7 @@ async def test_a_death_nearby_is_noticed_and_remembered():
         reader, writer = await _connect(config.server.port)
         trudy = {"ref_id": 1, "name": "Труди", "kind": "npc", "distance": 100, "sees_player": True}
         sunny = {"ref_id": 2, "name": "Санни", "kind": "npc", "distance": 150, "sees_player": True}
-        for message in ({"type": "hello", "protocol": 1},
+        for message in ({"type": "hello", "protocol": PROTOCOL_VERSION},
                         {"type": "player_say", "request_id": 1, "text": "Привет", "npc": trudy,
                          "nearby": [trudy, sunny], "player": {"name": "Курьер"}},
                         {"type": "player_say", "request_id": 2, "text": "Что тут было?", "npc": trudy,
@@ -418,7 +419,7 @@ async def test_a_loaded_save_brings_its_followers_back_to_the_companion():
     server = asyncio.create_task(serve(runtime))
     try:
         reader, writer = await _connect(config.server.port)
-        for message in ({"type": "hello", "protocol": 1},
+        for message in ({"type": "hello", "protocol": PROTOCOL_VERSION},
                         {"type": "game_loaded", "player": {"name": "Курьер"},
                          "escorted": [{"ref_id": 7, "stay": False}, {"ref_id": 8, "stay": True}]}):
             writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -442,7 +443,7 @@ async def test_companions_remember_the_quest_progress_they_were_along_for():
     try:
         reader, writer = await _connect(config.server.port)
         for message in (
-                {"type": "hello", "protocol": 1},
+                {"type": "hello", "protocol": PROTOCOL_VERSION},
                 {"type": "game_loaded", "player": {"name": "Курьер", "game_hours": 10.0}},
                 # Taken on before Санни joined: the first report is where her knowledge starts.
                 {"type": "look_around", "player": {"name": "Курьер", "game_hours": 10.0}, "nearby": [sunny, trudy],
