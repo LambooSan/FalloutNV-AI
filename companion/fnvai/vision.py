@@ -165,10 +165,12 @@ class Sight:
         self._model = model
         self.wait_seconds = wait_seconds
 
-    async def look(self, message: dict) -> str | None:
+    async def look(self, message: dict, image=None) -> str | None:
+        """`image`: the frame a friend's relay captured; else this computer's game window is."""
         started = time.perf_counter()
         try:
-            image = await self._grabber.grab(int(message.get("window") or 0))
+            if image is None:
+                image = await self._grabber.grab(int(message.get("window") or 0))
             if image is None:
                 return None
             facing = (message.get("npc") or {}).get("name")

@@ -136,7 +136,8 @@ class Dialogue:
         return self.lore.kin(npc, actors) if self.lore else []
 
     def _now(self, player: dict | None, language: str) -> None:
-        self.memory.use(_name(player, "Courier"), game_hours(player))
+        # Memories belong to a world: the player's own, or in a friend's co-op game the host's ("world").
+        self.memory.use((player or {}).get("world") or _name(player, "Courier"), game_hours(player))
         self._language = language
 
     def _heard(self, speaker_ref: int, speaker: str, addressee: str, text: str) -> Heard:

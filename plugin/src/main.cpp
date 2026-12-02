@@ -5,6 +5,7 @@
 // memory and voice work happens in the companion.
 
 #include "Audio.h"
+#include "AutoStart.h"
 #include "Bridge.h"
 #include "Coop.h"
 #include "GameContext.h"
@@ -74,6 +75,8 @@ namespace
 	ULONGLONG g_lookAroundMs = 4000;  // 0 = NPCs never start a conversation
 	ULONGLONG g_lookedAroundAt = 0;
 
+	fnvai::autostart::Settings g_autoStart;  // [AutoStart]: the companion starts with the game
+
 	// Settings live next to the DLL in Data\NVSE\Plugins\FNVAI.ini.
 	void LoadSettings()
 	{
@@ -101,6 +104,8 @@ namespace
 			g_opcodeBase = base;  // "0x3F80" or decimal; below 0x2000 is the game's and xNVSE's own
 		else if (opcode[0])
 			_WARNING("ignoring OpcodeBase=%s (want 0x2000-0x7FFF)", opcode);
+
+		g_autoStart = fnvai::autostart::Read(std::filesystem::path(dllPath).replace_extension(".ini"));
 
 		_MESSAGE("settings: %s, companion at %s:%u, push-to-talk key %u, opcodes from %04X",
 			ini.c_str(), g_host.c_str(), g_port, g_pushToTalkKey, g_opcodeBase);
@@ -1399,6 +1404,8 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	g_messaging->RegisterListener(g_pluginHandle, "NVSE", MessageHandler);
 
 	LoadSettings();
+	// As early as possible: models load while the game does, and the bridge connects once it's up.
+	fnvai::autostart::Start(g_autoStart, g_host, g_port);
 	LoadBystanders();
 	g_audioReady = fnvai::audio::Init();
 	_MESSAGE("in-game voice playback: %s", g_audioReady ? "ready" : "unavailable (XAudio2 failed)");

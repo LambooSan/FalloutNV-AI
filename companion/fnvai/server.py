@@ -27,9 +27,11 @@ from .npcs import Catalog
 from .condition import travels_with_player
 from .memory import QuestNews
 from .quests import QuestBook, changes
+from .remote import MAX_LINE, decode_image, decode_pcm, is_loopback, token_matches
 from .rumors import game_hours
 from .stress import strip_marks
 from .runtime import Runtime
+from .voice import Loudness
 
 log = logging.getLogger(__name__)
 
@@ -142,10 +144,18 @@ def _custom_steps(choice, action: CustomAction, npc: dict, audience: list[dict],
 class GameSession:
     """State for one connected game."""
 
-    def __init__(self, runtime: Runtime, writer: asyncio.StreamWriter):
+    def __init__(self, runtime: Runtime, writer: asyncio.StreamWriter, remote: bool = False):
+        """`remote`: the connection comes from another computer (it must give the token)."""
         self._runtime = runtime  # the parts below are read from it: saving config.yaml may swap them
         self._probe: dict | None = None  # the game's language probe, from its hello
         self.coop: dict = {}  # New Vegas Co-op in this game: see _on_coop
+        self.remote = remote
+        # The game talks through fnvai relay: its microphone, window and speakers are on its computer, so
+        # audio and frames come in the messages and voice clips go out in them (remote.py).
+        self.relayed = False
+        self._game_audio = False  # the plugin plays NPC voices in the game itself
+        self._loudness = Loudness(runtime.config.voice.loud_db)  # this player's usual level
+        self._voices: tuple | None = None  # (Speech, where this game's NPC voices play), see _voice_player
         self._generic: frozenset[str] = frozenset()  # names many NPCs share: "Житель Гудспрингс"
         self._quests_before = None  # the last quest report, to see what moved on with companions around
         self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
@@ -177,6 +187,29 @@ class GameSession:
         """config.yaml was saved: the language setting and when NPCs speak up may have changed."""
         self.language = detect_language(self._probe, self._config.language)
         self._initiative.config = self._config.initiative
+        self._loudness.threshold_db = self._config.voice.loud_db
+
+    def _voice_player(self):
+        """Where this game's NPC voices play; made anew when config.yaml brought another Speech."""
+        speech = self._speech
+        if speech is None:
+            return None
+        if self._voices is None or self._voices[0] is not speech:
+            player = speech.player_for(self.send, self._game_audio, CACHE_DIR, remote=self.relayed)
+            if player is None:
+                log.warning("this game can't play NPC voices and is on another computer: subtitles only")
+            self._voices = (speech, player)
+        return self._voices[1]
+
+    def _world(self, message: dict) -> None:
+        """In a friend's co-op game the world is the host's: NPCs keep one memory of everyone who spoke
+        to them, filed under the host's character, and the friend's loading a save rewinds nothing."""
+        player = message.get("player")
+        if not isinstance(player, dict) or self.coop.get("role") != "friend":
+            return
+        host = next((p.get("name") for p in self.coop.get("players") or [] if p.get("id") == 0), None)
+        if host:
+            player["world"] = host
 
     async def send(self, message: dict) -> None:
         data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
@@ -194,6 +227,7 @@ class GameSession:
 
     async def handle(self, message: dict) -> None:
         kind = message.get("type")
+        self._world(message)
         self._mark_generic(message)
         self._mark_awake(message)
         if kind != "game_loaded" and "quests" in message:
@@ -202,6 +236,13 @@ class GameSession:
             self._status.saw(message)  # who is around, for the panel's Characters page
         if kind == "hello":
             await self._on_hello(message)
+        elif kind == "game_loaded" and self.coop.get("role") == "friend":
+            # The host's save, as co-op loads it for everyone: the host's game rewinds what needs it.
+            self._seen_alive.clear()
+            self._quests_before = None
+            self._known_dead.clear()
+            self._initiative.forget_all()
+            log.info("save loaded in a friend's co-op game, player: %s", (message.get("player") or {}).get("name"))
         elif kind == "game_loaded":
             player = message.get("player") or {}
             self._dialogue.load_game(player)
@@ -229,7 +270,7 @@ class GameSession:
         elif kind == "ptt_start":
             await self._on_ptt_start(message)
         elif kind == "ptt_stop":
-            await self._on_ptt_stop()
+            await self._on_ptt_stop(message)
         elif kind == "action_result":
             await self._on_action_result(message)
         elif kind == "barter_done":
@@ -276,9 +317,27 @@ class GameSession:
             self._status.game_connected(message, self.language)
 
         lore = self._dialogue.lore
-        data_dir = message.get("data_dir")
-        if data_dir:
-            self._runtime.attach_game(Path(data_dir), self.send, bool(message.get("audio")))
+        self.relayed = bool(message.get("relay"))
+        self._game_audio = bool(message.get("audio"))
+        self._voices = None
+        if self.relayed:
+            log.info("this game talks through fnvai relay (%s): audio and frames come over the network",
+                     "another computer" if self.remote else "this computer")
+            # What the relay should send along: a frame at push-to-talk only if anyone will look at it.
+            await self.send({"type": "relay_setup", "vision": self._sight is not None})
+            # Its data_dir is on its own computer: voices and names come from a game folder here.
+            data_dir = self._runtime.game_data_dir()
+            if data_dir is None:
+                log.warning("no game Data folder on this computer yet (server.data_dir in config.yaml, or a game "
+                            "here connecting): NPCs stay silent and names in English until then")
+            elif self._speech is not None:
+                self._speech.attach_library(data_dir, CACHE_DIR)
+            if lore is not None and len(lore.index):
+                data_dir = None  # names and quests already read from the game here
+        else:
+            data_dir = message.get("data_dir")
+            if data_dir:
+                self._runtime.attach_game(Path(data_dir), self.send, self._game_audio)
         if lore is not None and data_dir:
             encoding = f"cp{probe.get('code_page', 1252)}"
             try:
@@ -306,24 +365,34 @@ class GameSession:
 
     async def _on_ptt_start(self, message: dict) -> None:
         self._last_line = time.monotonic()
-        if self._speech is not None:
-            self._speech.interrupt()  # NPCs stop talking when the player starts
-        if self._voice is None or not self._voice.ready:
+        # The frame a relay captured: decoded now, not kept in the held message.
+        frame = decode_image(message.pop("frame", None)) if self.relayed else None
+        if self._speech is not None and (player := self._voice_player()) is not None:
+            self._speech.interrupt(player)  # NPCs stop talking when the player starts
+        # A relay records on its own computer: only Whisper is needed here.
+        usable = self._voice is not None and (self._voice.ready if self.relayed else self._voice.mic_ready)
+        if not usable:
             log.warning("push-to-talk pressed but voice input is unavailable: %s",
-                        self._voice.error if self._voice else "disabled in config")
+                        (self._voice.error or self._voice.mic_error) if self._voice else "disabled in config")
             await self.notice("voice_unavailable")
             return
         self._push_to_talk = message
-        self._voice.start()
-        if self._sight is not None:
+        if not self.relayed:
+            self._voice.start()
+        if self._sight is not None and (frame is not None or not self.relayed):
             # Grab the frame now, while the player looks at the scene, and describe it while they talk.
-            self._looking = asyncio.create_task(self._sight.look(message))
+            self._looking = asyncio.create_task(self._sight.look(message, frame))
         log.info("listening (talking to %s)", (message.get("npc") or {}).get("name"))
 
-    async def _on_ptt_stop(self) -> None:
+    async def _on_ptt_stop(self, stop: dict | None = None) -> None:
         message, self._push_to_talk = self._push_to_talk, None
         if message is None:
             return
+        audio = None
+        if self.relayed:
+            audio = decode_pcm((stop or {}).get("audio"))
+            if audio is None:
+                log.warning("push-to-talk from the relay came without audio")
         npc = message.get("npc") or {}
         lore = self._dialogue.lore
         words = lore.speech_vocabulary(npc, self.language) if lore else [npc.get("name") or ""]
@@ -332,14 +401,19 @@ class GameSession:
         words = list(dict.fromkeys(w for w in words if w))
         hint = ", ".join(words) + "." if words else ""
         looking, self._looking = self._looking, None
-        text = await self._voice.stop(self.language, hint=hint)
+        if self.relayed:
+            text, tone = await self._voice.hear(audio, self.language, hint, self._loudness) \
+                if audio is not None else ("", "")
+        else:
+            text = await self._voice.stop(self.language, hint=hint)
+            tone = self._voice.tone
         if not text:
             if looking is not None:
                 looking.cancel()
             await self.notice("not_heard")
             return
         await self.send({"type": "player_said", "request_id": message.get("request_id"), "text": text})
-        await self._respond(message, TONES.get(self._voice.tone, TONES[""]) + text, looking)
+        await self._respond(message, TONES.get(tone, TONES[""]) + text, looking)
 
     async def _what_is_seen(self, looking: asyncio.Task | None) -> str | None:
         if looking is None:
@@ -403,7 +477,7 @@ class GameSession:
             self._last_line = time.monotonic()
 
     async def _answer(self, message: dict, text: str, looking: asyncio.Task | None) -> None:
-        if looking is None and self._sight is not None:
+        if looking is None and self._sight is not None and not self.relayed:  # a relay's window isn't here
             looking = asyncio.create_task(self._sight.look(message))
         self._notice_deaths(message)
         around = Surroundings.of(message)
@@ -828,9 +902,9 @@ class GameSession:
             "speaker": npc.get("name") or "?",
             "text": shown,
         })
-        if self._speech is not None:
+        if self._speech is not None and (player := self._voice_player()) is not None:
             index = self._dialogue.lore.index if self._dialogue.lore else FormIndex()
-            await self._speech.say(npc, text, self.language, index)
+            await self._speech.say(npc, text, self.language, index, player)
 
 
 async def serve(runtime: Runtime, config_path: Path | None = None) -> None:
@@ -862,10 +936,12 @@ async def serve(runtime: Runtime, config_path: Path | None = None) -> None:
 
     async def on_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
-        log.info("connection from %s", peer)
-        session = GameSession(runtime, writer)
+        remote = not is_loopback(peer[0] if isinstance(peer, tuple) else None)
+        log.info("connection from %s%s", peer, " (another computer)" if remote else "")
+        session = GameSession(runtime, writer, remote=remote)
         sessions.add(session)
         tasks: set[asyncio.Task] = set()
+        trusted = not remote  # one from another computer, once its hello gave the token
         try:
             while line := await reader.readline():
                 try:
@@ -873,12 +949,23 @@ async def serve(runtime: Runtime, config_path: Path | None = None) -> None:
                 except json.JSONDecodeError:
                     log.warning("bad line from game: %r", line[:200])
                     continue
+                if not isinstance(message, dict):
+                    continue
+                token = message.pop("token", None)
+                if not trusted:
+                    if message.get("type") != "hello" or not token_matches(config.server.token, token):
+                        log.warning("connection from %s refused: no valid session token", peer)
+                        await session.send({"type": "error", "fatal": True, "text": "wrong or missing session token"})
+                        break
+                    trusted = True
                 # Each message gets its own task so a slow model call never blocks the next line.
                 task = asyncio.create_task(session.handle(message))
                 tasks.add(task)
                 task.add_done_callback(tasks.discard)
         except ConnectionError:
             pass
+        except ValueError:  # a line longer than MAX_LINE
+            log.warning("connection from %s sent a line too long; closed", peer)
         finally:
             for task in tasks:
                 task.cancel()
@@ -888,8 +975,12 @@ async def serve(runtime: Runtime, config_path: Path | None = None) -> None:
             writer.close()
             log.info("connection from %s closed", peer)
 
-    server = await asyncio.start_server(on_connect, config.server.host, config.server.port)
-    log.info("listening on %s:%s", config.server.host, config.server.port)
+    if not is_loopback(config.server.host) and not config.server.token:
+        raise SystemExit(f"server.host is {config.server.host}: games from other computers could connect, so "
+                         "config.yaml needs server.token (make one with: python -m fnvai token)")
+    server = await asyncio.start_server(on_connect, config.server.host, config.server.port, limit=MAX_LINE)
+    log.info("listening on %s:%s%s", config.server.host, config.server.port,
+             "" if is_loopback(config.server.host) else " (other computers too, with the session token)")
     runtime.start()
     async with server:
         await server.serve_forever()

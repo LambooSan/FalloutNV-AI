@@ -30,10 +30,13 @@ class FakeVoice:
     def __init__(self, heard: str, tone: str = ""):
         self.heard = heard
         self.ready = True
+        self.mic_ready = True
         self.error = None
+        self.mic_error = None
         self.started = False
         self.language = None
         self.tone = tone  # how loudly it was said: "loud", "quiet" or ""
+        self.audio = None  # what a relay sent, for hear()
 
     async def load(self):
         pass
@@ -44,6 +47,10 @@ class FakeVoice:
     async def stop(self, language, hint=""):
         self.language = language
         return self.heard
+
+    async def hear(self, audio, language, hint="", loudness=None):
+        self.language, self.audio = language, audio
+        return self.heard, self.tone
 
 
 async def _start(voice=None):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -13,7 +14,20 @@ from .web import LogBuffer, Status, start as start_web
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="fnvai", description="FNVAI companion process")
+    # Subcommands that don't start the companion itself.
+    if len(sys.argv) > 1 and sys.argv[1] == "relay":
+        from .relay import main as relay
+
+        relay(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "token":
+        from .remote import new_token
+
+        print(new_token())  # for server.token in config.yaml
+        return
+    parser = argparse.ArgumentParser(prog="fnvai", description="FNVAI companion process",
+                                     epilog="Also: 'fnvai relay --server HOST --token TOKEN' connects this computer's "
+                                            "game to a companion elsewhere; 'fnvai token' makes a session token.")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"))
     parser.add_argument("--mock", action="store_true", help="answer without a model (plumbing test)")
     parser.add_argument("--no-voice", action="store_true", help="skip microphone and speech recognition")

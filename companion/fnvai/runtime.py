@@ -188,6 +188,12 @@ class Runtime:
         if self.speech is not None:
             self.speech.attach_game(data_dir, CACHE_DIR, send, game_audio)
 
+    def game_data_dir(self) -> Path | None:
+        """The game's Data folder on this computer: server.data_dir, else the one a game here reported."""
+        if self.config.server.data_dir:
+            return Path(self.config.server.data_dir)
+        return self._game[0] if self._game else None
+
     def close(self) -> None:
         if self.voice is not None:
             self.voice.close()
@@ -268,6 +274,8 @@ class Runtime:
                     loading.append(t("NPC voices", "озвучка"))
                 if self._game is not None:
                     self.speech.attach_game(self._game[0], CACHE_DIR, self._game[1], self._game[2])
+                elif new.server.data_dir:  # only friends' games through fnvai relay
+                    self.speech.attach_library(Path(new.server.data_dir), CACHE_DIR)
             else:
                 now.append(t("NPC voices off", "озвучка выключена"))
 

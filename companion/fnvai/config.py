@@ -15,8 +15,16 @@ from .rumors import RumorsConfig
 
 @dataclass
 class ServerConfig:
+    # 127.0.0.1: only a game on this computer. 0.0.0.0 (or this computer's address): friends' games too,
+    # through `fnvai relay`; they must then give `token`.
     host: str = "127.0.0.1"
     port: int = 8765
+    # What a connection from another computer must open with. Required when `host` is not 127.0.0.1;
+    # give it to the players you invite (python -m fnvai token makes one).
+    token: str = ""
+    # The game's Data folder on this computer, for voices and names when no game here tells it (a server
+    # with only friends' games connected, e.g. on a VPS: copy the game's .esm and voice .bsa files there).
+    data_dir: str = ""
 
 
 @dataclass

@@ -53,9 +53,9 @@ The mod has two parts that talk over `127.0.0.1:8765` using newline-delimited JS
 - A language model: an API key for a cloud provider, or a local OpenAI-compatible server.
 - To build the plugin: Visual Studio 2022 (or Build Tools) with the C++ workload, CMake.
 
-> **Load and cost.** Every NPC line is one or more language-model calls (the reply, the action choice, sometimes a rumour or memory summary), plus speech recognition and voice synthesis. With a cloud provider that is paid per request; with a local model it keeps your GPU busy while NPCs talk. NPCs speaking up on their own (`initiative:` in `config.yaml`, `LookAroundSeconds` in `FNVAI.ini`) adds calls even when you are silent: lower or turn it off to save tokens or GPU time. The `openrouter-cheap` preset and a smaller Whisper model are the lightest setup.
+> **Load and cost.** Every NPC line is one or more language-model calls (the reply, the action choice, sometimes a rumour or memory summary), plus speech recognition and voice synthesis. With a cloud provider that is paid per request; with a local model it keeps your GPU busy while NPCs talk. NPCs speaking up on their own (`initiative:` in `config.yaml`, `LookAroundSeconds` in `FNVAI.ini`) adds calls even when you are silent: lower or turn it off to save tokens or GPU time. The `openrouter-cheap` preset and a smaller Whisper model are the lightest setup. A local model on the gaming PC shares the GPU with the game, and with `[AutoStart]` it loads while the game does: if the game stutters, use a smaller model or run it on another computer.
 >
-> **With New Vegas Co-op** ([NewVegasCoop](https://github.com/Zyrcxies/NewVegasCoop)): both mods load together; co-op doesn't need FNVAI. The fork in [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) adds a small read-only API ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)) through which FNVAI learns who hosts, who is in the session, and which host NPC a friend's copy stands for (the official build works too, without that). For now only the host should use FNVAI: on a friend's machine NPCs are copies the host's game moves, so their actions don't take.
+> **With New Vegas Co-op** ([NewVegasCoop](https://github.com/Zyrcxies/NewVegasCoop)): both mods load together; co-op doesn't need FNVAI. The fork in [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) adds a small read-only API ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)) through which FNVAI learns who hosts, who is in the session, and which host NPC a friend's copy stands for (the official build works too, without that). Friends talk to NPCs through one shared companion: see *Playing with friends* below.
 
 ### Building the plugin
 
@@ -83,6 +83,43 @@ copy config.example.yaml config.yaml
 [requirements.txt](companion/requirements.txt) installs the package from [pyproject.toml](companion/pyproject.toml) with the `dev` extra and takes torch/torchaudio from the PyTorch CUDA 12.8 index (PyPI only has CPU builds for Windows). Optional extras: `edge` (Edge voices), `qwen` (Qwen3-TTS; uninstall plain `qwen-tts` first), `stress` (RUAccent), `all` (all three). Add them with e.g. `.venv\Scripts\pip install -e ".[all]"`.
 
 Then open http://127.0.0.1:8766, pick a model preset (or set `models.default`), and type your API key on the Providers page. Keys are stored in `keys.yaml` (not committed, never part of a preset); an environment variable named by `api_key_env` works too. Everything is also documented in [config.example.yaml](companion/config.example.yaml).
+
+#### Starting it with the game
+
+The plugin can start the companion itself when the game starts, so the models load while the game does. In [FNVAI.ini](plugin/dist/FNVAI.ini):
+
+```ini
+[AutoStart]
+Enabled=1
+Dir=E:\FalloutNV-AI\companion   ; the folder with .venv and config.yaml
+Args=-m fnvai                   ; or, for a friend: -m fnvai relay --server host:8765 --token ...
+CloseWithGame=1                 ; closed with the game, even after a crash
+Window=1                        ; 0 none (output in companion\fnvai.log), 1 minimized, 2 shown
+```
+
+It runs `Dir\.venv\Scripts\python.exe Args` in `Dir`. Nothing is started if something already listens on `Port` (a companion you started by hand, or one kept running with `CloseWithGame=0`), or if `Host` is another computer. Whisper and the voice engine take from seconds to a couple of minutes to load: push-to-talk does nothing until then (the console shows "FNVAI: companion is not running"), and the plugin connects by itself once it is up. `FNVAI.log` says what was started; a relay's token is left out of it.
+
+### Playing with friends (one companion for several games)
+
+One companion (the "server": your PC or a VPS) runs the models; each friend runs only `fnvai relay`, which records their microphone, sends a frame of their game when NPCs look, and plays NPC voices in their game. Friends need no GPU and no API keys.
+
+On the server, in `config.yaml`:
+
+```yaml
+server:
+  host: 0.0.0.0          # listen on the network, not only this PC
+  port: 8765
+  token: <python -m fnvai token>
+  data_dir: ""           # on a VPS with no game: a folder with the game's .esm and voice .bsa files
+```
+
+Open the port (TCP 8765) in the firewall/router. Your own game connects as before (127.0.0.1 needs no token). Each friend, with the companion installed:
+
+```sh
+.venv\Scripts\python -m fnvai relay --server <server address>:8765 --token <the token>
+```
+
+and the game as usual: FNVAI.ini keeps `Host=127.0.0.1`, the relay stands there (with `[AutoStart]`, put that relay line in `Args` and it starts with the game). The token is what keeps strangers from making your NPCs talk and running console lines in the game: share it only with the players. With New Vegas Co-op, NPCs in a friend's game remember into the host's world (one memory of everyone), and a friend loading the host's save rewinds nothing. **Not yet:** a reply is heard only by the player who spoke, and NPC actions (follow, trade, fight) don't stick in a friend's game; those come next.
 
 ### Settings panel
 
@@ -193,9 +230,9 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
 - Языковая модель: API-ключ облачного провайдера или локальный OpenAI-совместимый сервер.
 - Для сборки плагина: Visual Studio 2022 (или Build Tools) с компонентом C++, CMake.
 
-> **Нагрузка и стоимость.** Каждая реплика NPC — это один или несколько запросов к языковой модели (ответ, выбор действия, иногда слух или сводка памяти), плюс распознавание речи и синтез голоса. У облачного провайдера каждый запрос платный; локальная модель держит видеокарту занятой, пока NPC говорят. NPC, заговаривающие сами (`initiative:` в `config.yaml`, `LookAroundSeconds` в `FNVAI.ini`), добавляют запросы, даже когда вы молчите: уменьшите или отключите, чтобы сэкономить токены или GPU. Самая лёгкая конфигурация — пресет `openrouter-cheap` и меньшая модель Whisper.
+> **Нагрузка и стоимость.** Каждая реплика NPC — это один или несколько запросов к языковой модели (ответ, выбор действия, иногда слух или сводка памяти), плюс распознавание речи и синтез голоса. У облачного провайдера каждый запрос платный; локальная модель держит видеокарту занятой, пока NPC говорят. NPC, заговаривающие сами (`initiative:` в `config.yaml`, `LookAroundSeconds` в `FNVAI.ini`), добавляют запросы, даже когда вы молчите: уменьшите или отключите, чтобы сэкономить токены или GPU. Самая лёгкая конфигурация — пресет `openrouter-cheap` и меньшая модель Whisper. Локальная модель на игровом ПК делит видеокарту с игрой, а с `[AutoStart]` грузится одновременно с ней: если игра подтормаживает, возьмите модель поменьше или вынесите её на другой компьютер.
 >
-> **С New Vegas Co-op** ([NewVegasCoop](https://github.com/Zyrcxies/NewVegasCoop)): оба мода грузятся вместе; коопу FNVAI не нужен. Форк в [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) добавляет небольшой API только для чтения ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)), через который FNVAI узнаёт, кто хост, кто в сессии и какому NPC хоста соответствует копия у друга (с официальной сборкой тоже работает, но без этого). Пока FNVAI стоит использовать только хосту: у друга NPC — копии, которые двигает игра хоста, поэтому их действия не закрепляются.
+> **С New Vegas Co-op** ([NewVegasCoop](https://github.com/Zyrcxies/NewVegasCoop)): оба мода грузятся вместе; коопу FNVAI не нужен. Форк в [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) добавляет небольшой API только для чтения ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)), через который FNVAI узнаёт, кто хост, кто в сессии и какому NPC хоста соответствует копия у друга (с официальной сборкой тоже работает, но без этого). Друзья говорят с NPC через один общий компаньон: см. *Игра с друзьями* ниже.
 
 ### Сборка плагина
 
@@ -223,6 +260,43 @@ copy config.example.yaml config.yaml
 [requirements.txt](companion/requirements.txt) ставит пакет из [pyproject.toml](companion/pyproject.toml) с дополнением `dev` и берёт torch/torchaudio из CUDA 12.8-индекса PyTorch (на PyPI для Windows есть только CPU-сборки). Необязательные дополнения: `edge` (голоса Edge), `qwen` (Qwen3-TTS; сначала удалите обычный `qwen-tts`), `stress` (RUAccent), `all` (все три). Ставятся так: `.venv\Scripts\pip install -e ".[all]"`.
 
 Затем откройте http://127.0.0.1:8766, выберите пресет моделей (или задайте `models.default`) и введите API-ключ на странице провайдеров. Ключи хранятся в `keys.yaml` (не коммитится и не попадает в пресеты); подойдёт и переменная окружения, указанная в `api_key_env`. Все параметры описаны в [config.example.yaml](companion/config.example.yaml).
+
+#### Запуск вместе с игрой
+
+Плагин может сам запускать компаньон при старте игры, и модели грузятся, пока грузится игра. В [FNVAI.ini](plugin/dist/FNVAI.ini):
+
+```ini
+[AutoStart]
+Enabled=1
+Dir=E:\FalloutNV-AI\companion   ; папка с .venv и config.yaml
+Args=-m fnvai                   ; или, у друга: -m fnvai relay --server host:8765 --token ...
+CloseWithGame=1                 ; закрывается вместе с игрой, даже если она упала
+Window=1                        ; 0 без окна (вывод в companion\fnvai.log), 1 свёрнуто, 2 видно
+```
+
+Запускается `Dir\.venv\Scripts\python.exe Args` в папке `Dir`. Ничего не запускается, если порт `Port` уже кто-то слушает (компаньон, запущенный вручную или оставленный с `CloseWithGame=0`), или если `Host` — другой компьютер. Whisper и движок озвучки грузятся от нескольких секунд до пары минут: до этого push-to-talk ничего не делает (в консоли — «FNVAI: companion is not running»), а плагин подключится сам, как только компаньон поднимется. В `FNVAI.log` видно, что запущено; токен relay туда не пишется.
+
+### Игра с друзьями (один компаньон на несколько игр)
+
+Модели работают в одном компаньоне («сервер»: ваш ПК или VPS); у каждого друга запущен только `fnvai relay`: он записывает его микрофон, отправляет кадр игры, когда NPC смотрят, и проигрывает голоса NPC в его игре. Друзьям не нужны видеокарта и API-ключи.
+
+На сервере, в `config.yaml`:
+
+```yaml
+server:
+  host: 0.0.0.0          # слушать сеть, а не только этот ПК
+  port: 8765
+  token: <python -m fnvai token>
+  data_dir: ""           # на VPS без игры: папка с .esm и голосовыми .bsa игры
+```
+
+Откройте порт (TCP 8765) в файрволе/роутере. Ваша игра подключается как раньше (с 127.0.0.1 токен не нужен). Каждый друг, установив компаньон:
+
+```sh
+.venv\Scripts\python -m fnvai relay --server <адрес сервера>:8765 --token <токен>
+```
+
+и запускает игру как обычно: в FNVAI.ini остаётся `Host=127.0.0.1`, там relay (с `[AutoStart]` эту строку relay можно указать в `Args`, и он стартует вместе с игрой). Токен защищает от чужих, которые иначе могли бы заставить ваших NPC говорить и выполнять консольные команды в игре: давайте его только игрокам. С New Vegas Co-op NPC в игре друга помнят в мир хоста (одна память обо всех), а загрузка сейва хоста у друга ничего не откатывает. **Пока нет:** ответ слышит только тот, кто говорил, а действия NPC (следовать, торговать, драться) в игре друга не закрепляются; это следующие этапы.
 
 ### Панель настроек
 

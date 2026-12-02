@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .esm import FormIndex
+from .remote import encode_wav
 from .stress import Stresser, strip_marks
 from .tts import OUTPUT_RATE, Voice
 from .voices import VoiceLibrary
@@ -171,9 +172,12 @@ class GamePlayer:
 
     SLOTS = 32
 
-    def __init__(self, folder: Path, send: Callable[[dict], Awaitable[None]], volume: float = 1.0):
+    def __init__(self, folder: Path | None, send: Callable[[dict], Awaitable[None]], volume: float = 1.0):
+        """`folder` None: the game is on another computer (fnvai relay), so each clip travels in the
+        message itself and the relay writes it where its plugin reads it."""
         self._folder = folder
-        self._folder.mkdir(parents=True, exist_ok=True)
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
         self._send = send
         self._volume = volume
         self._slot = 0
@@ -189,11 +193,15 @@ class GamePlayer:
 
         if generation != self._generation or ref_id is None:
             return
-        path = self._folder / f"clip{self._slot % self.SLOTS:02d}.wav"
-        self._slot += 1
-        sf.write(path, np.clip(audio, -1, 1), OUTPUT_RATE, subtype="PCM_16")
-        asyncio.get_running_loop().create_task(self._send(
-            {"type": "npc_audio", "ref_id": ref_id, "path": str(path), "volume": self._volume}))
+        message = {"type": "npc_audio", "ref_id": ref_id, "volume": self._volume}
+        if self._folder is None:
+            message["wav"] = encode_wav(audio, OUTPUT_RATE)
+        else:
+            path = self._folder / f"clip{self._slot % self.SLOTS:02d}.wav"
+            self._slot += 1
+            sf.write(path, np.clip(audio, -1, 1), OUTPUT_RATE, subtype="PCM_16")
+            message["path"] = str(path)
+        asyncio.get_running_loop().create_task(self._send(message))
 
     def stop(self) -> None:
         self._generation += 1
@@ -212,6 +220,7 @@ class Speech:
         self._player: Player | GamePlayer = player
         self._in_game = in_game
         self._library: VoiceLibrary | None = None
+        self._library_dir: Path | None = None
         self.error: str | None = LOADING
         # Tells the game an NPC is talking (so it can look at the player and gesture).
         self._send: Callable[[dict], Awaitable[None]] | None = None
@@ -273,10 +282,25 @@ class Speech:
         if self.error is not None and getattr(self._engine, "remote", False):
             await self.load()  # keep trying the server, as the old one would have
 
+    def attach_library(self, data_dir: Path, cache_dir: Path) -> None:
+        """The game's voice files, which voices are cloned from: in `data_dir` on this computer."""
+        if self._library is None or self._library_dir != data_dir:
+            self._library = VoiceLibrary(data_dir, cache_dir)
+            self._library_dir = data_dir
+
+    def player_for(self, send: Callable[[dict], Awaitable[None]], game_audio: bool, cache_dir: Path,
+                   remote: bool = False) -> "Player | GamePlayer | None":
+        """Where one game's NPC voices play: in that game when its plugin can, else this computer's sound
+        output if the game is here. None: nowhere (a game elsewhere that can't play them)."""
+        volume = getattr(self._local, "_volume", 1.0)
+        if self._in_game and game_audio:
+            return GamePlayer(None if remote else cache_dir / "speech", send, volume)
+        return None if remote else self._local
+
     def attach_game(self, data_dir: Path, cache_dir: Path,
                     send: Callable[[dict], Awaitable[None]] | None = None, game_audio: bool = False) -> None:
         """`game_audio`: the plugin can play voices in the game itself."""
-        self._library = VoiceLibrary(data_dir, cache_dir)
+        self.attach_library(data_dir, cache_dir)
         self._send = send
         self._loop = asyncio.get_running_loop()
         if self._in_game and game_audio and send is not None:
@@ -355,11 +379,14 @@ class Speech:
             log.info("voice reads: %s", marked)
         return marked
 
-    def interrupt(self) -> None:
-        """The player started talking: NPCs stop mid-sentence."""
-        self._player.stop()
+    def interrupt(self, player: "Player | GamePlayer | None" = None) -> None:
+        """The player started talking: NPCs stop mid-sentence (in that player's game, `player`)."""
+        (player or self._player).stop()
 
-    async def say(self, npc: dict, text: str, language: str, index: FormIndex) -> None:
+    async def say(self, npc: dict, text: str, language: str, index: FormIndex,
+                  player: "Player | GamePlayer | None" = None) -> None:
+        """`player`: where this game's voices play (player_for); this computer's game by default."""
+        player = player or self._player
         if self.error == LOADING:
             # A model still loading (Qwen3-TTS takes half a minute): the line waits for it rather than being lost.
             log.info("voice: waiting for the speech engine to finish loading")
@@ -381,18 +408,18 @@ class Speech:
                 log.warning("no voice for %s (%s)", npc.get("name"), voice_type)
                 return
         voice = Voice(voice_type, female, reference)
-        generation = self._player.generation
+        generation = player.generation
         text = await asyncio.to_thread(self.stressed, text, language)
         # In-game playback starts the NPC's gestures itself, exactly when the clip starts.
         on_start = None
-        if "ref_id" in npc and not isinstance(self._player, GamePlayer):
+        if "ref_id" in npc and not isinstance(player, GamePlayer):
             on_start = self._speaking_callback(npc["ref_id"])
         def play(clips: list[np.ndarray]) -> None:
             for clip in clips:
-                self._player.play(clip, generation, on_start, npc.get("ref_id"))
+                player.play(clip, generation, on_start, npc.get("ref_id"))
 
         if getattr(self._engine, "streams", False):
-            await self._say_streamed(text, voice, language, generation, play)
+            await self._say_streamed(text, voice, language, generation, play, player)
             return
         # The first sentence plays while the next ones are synthesized. An engine slower than speech would
         # leave a silence mid-reply, so the start waits until the speech held covers the rest's synthesis.
@@ -403,7 +430,7 @@ class Speech:
         playing = False
 
         for i, chunk in enumerate(chunks):
-            if self._player.generation != generation:
+            if player.generation != generation:
                 return  # interrupted: don't keep synthesizing
             try:
                 started = time.perf_counter()
@@ -430,7 +457,7 @@ class Speech:
                          ahead, self._pace.work)
 
     async def _say_streamed(self, text: str, voice: Voice, language: str, generation: int,
-                            play: Callable[[list[np.ndarray]], None]) -> None:
+                            play: Callable[[list[np.ndarray]], None], player) -> None:
         """One generation for the whole reply (one voice throughout), played in clips of a few seconds as it
         comes. As with sentences, playing starts once the speech in hand outlasts what is left to make."""
         loop = asyncio.get_running_loop()
@@ -472,7 +499,7 @@ class Speech:
                 if isinstance(piece, Exception):
                     log.error("speech synthesis failed for %r: %s", text, piece)
                     break
-                if self._player.generation != generation:
+                if player.generation != generation:
                     stop.set()  # interrupted: the player started talking
                     return
                 buffer = np.concatenate([buffer, piece])
@@ -486,7 +513,7 @@ class Speech:
                 if ready_to_play():
                     play(held)
                     held, playing = [], True
-            if self._player.generation != generation:
+            if player.generation != generation:
                 return
             if len(buffer):
                 held.append(trim_silence(buffer) if first else _trim_end(buffer))

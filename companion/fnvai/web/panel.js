@@ -359,7 +359,13 @@ const SECTIONS = {
       {k: "open_browser", label: tr("Open when the companion starts", "Открывать при запуске"), bool: true},
     ]},
     {path: "server", title: tr("Link to the game", "Связь с игрой"), about: tr("The port must match Port in Data\\NVSE\\Plugins\\FNVAI.ini.", "Порт должен совпадать с Port в Data\\NVSE\\Plugins\\FNVAI.ini."), fields: [
-      {k: "host", label: tr("Address", "Адрес")}, {k: "port", label: tr("Port", "Порт"), num: true},
+      {k: "host", label: tr("Address", "Адрес"), hint: tr("127.0.0.1: this PC's game only; 0.0.0.0: friends' games too (through fnvai relay)",
+                                                          "127.0.0.1: только игра на этом ПК; 0.0.0.0: и игры друзей (через fnvai relay)")},
+      {k: "port", label: tr("Port", "Порт"), num: true},
+      {k: "token", label: tr("Session token", "Токен сессии"), hint: tr("friends' relays must give it; required unless the address is 127.0.0.1 (needs a restart)",
+                                                                        "его передают relay друзей; обязателен, если адрес не 127.0.0.1 (нужен перезапуск)")},
+      {k: "data_dir", label: tr("Game Data folder", "Папка Data игры"), hint: tr("only for a server no game on this PC connects to (a VPS): voices and names are read from it",
+                                                                                 "только для сервера, к которому не подключается игра с этого ПК (VPS): голоса и имена берутся оттуда")},
     ]},
   ],
 };

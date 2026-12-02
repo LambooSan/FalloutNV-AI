@@ -35,6 +35,7 @@ list(TRANSFORM XNVSE_GAME_SOURCES PREPEND ${XNVSE_DIR}/nvse/nvse/)
 add_library(FNVAI SHARED
     src/main.cpp
     src/Audio.cpp
+    src/AutoStart.cpp
     src/Bridge.cpp
     src/Coop.cpp
     src/GameContext.cpp

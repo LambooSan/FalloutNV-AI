@@ -1,8 +1,10 @@
 # Copy to config.yaml and edit. config.yaml is not committed (it may hold keys).
 
 server:
-  host: 127.0.0.1
+  host: 127.0.0.1       # 0.0.0.0 lets friends' games in too (through `python -m fnvai relay`)
   port: 8765            # must match Port in Data\NVSE\Plugins\FNVAI.ini
+  token: ""             # required unless host is 127.0.0.1; make one with `python -m fnvai token`
+  data_dir: ""          # the game's Data folder here, only if no game on this computer connects (a VPS)
 
 # Settings panel in the browser: http://127.0.0.1:8766 (status, these settings, the lore library)
 web:

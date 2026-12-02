@@ -59,16 +59,27 @@ class Loudness:
 
 
 class VoiceInput:
+    """Whisper, and this computer's microphone for a game on this computer. A friend's game records its
+    own (fnvai relay) and sends the audio: hearing it needs Whisper only, so a server without a
+    microphone (a VPS) still hears its players."""
+
     def __init__(self, config: VoiceConfig):
         self._recorder = Recorder(config.input_device or None)
         self._recognizer = SpeechRecognizer(config.stt_model, config.stt_device, config.stt_compute_type)
-        self.error: str | None = "still loading"
+        self.error: str | None = "still loading"      # Whisper
+        self.mic_error: str | None = "still loading"  # this computer's microphone
         self.loudness = Loudness(config.loud_db)
         self.tone = ""  # how the last line was said: "loud", "quiet" or ""
 
     async def load(self) -> None:
         try:
             self._recorder.open()
+            self.mic_error = None
+        except Exception as error:
+            self.mic_error = str(error)
+            log.warning("no microphone on this computer (%s): only players talking through fnvai relay "
+                        "can be heard", error)
+        try:
             await asyncio.to_thread(self._recognizer.load)
             self.error = None
         except Exception as error:
@@ -77,7 +88,13 @@ class VoiceInput:
 
     @property
     def ready(self) -> bool:
+        """Lines recorded elsewhere can be heard."""
         return self.error is None
+
+    @property
+    def mic_ready(self) -> bool:
+        """This computer's microphone records too."""
+        return self.error is None and self.mic_error is None
 
     @property
     def recognizer(self) -> SpeechRecognizer:
@@ -89,19 +106,25 @@ class VoiceInput:
 
     async def stop(self, language: str, hint: str = "") -> str:
         """Stops recording and returns what was said ("" for nothing intelligible)."""
-        audio = self._recorder.stop()
-        seconds = audio.size / SAMPLE_RATE
-        self.tone = ""
-        if seconds < MIN_SECONDS:
-            return ""
-        text = await asyncio.to_thread(self._recognizer.transcribe, audio, language, hint)
-        level, usual = speech_level(audio), self.loudness.usual
-        if text:
-            self.tone = self.loudness.judge(level)
-        log.info("heard %.1fs of speech%s: %r", seconds,
-                 f" ({level:.0f} dB, usual {usual:.0f}{', ' + self.tone if self.tone else ''})"
-                 if level is not None and usual is not None else "", text)
+        text, self.tone = await self.hear(self._recorder.stop(), language, hint, self.loudness)
         return text
+
+    async def hear(self, audio: np.ndarray, language: str, hint: str = "",
+                   loudness: Loudness | None = None) -> tuple[str, str]:
+        """What was said in 16 kHz `audio` ("" for nothing intelligible) and how ("loud", "quiet" or ""),
+        judged by `loudness`: each player's own usual level, as microphones differ."""
+        seconds = audio.size / SAMPLE_RATE
+        if seconds < MIN_SECONDS:
+            return "", ""
+        text = await asyncio.to_thread(self._recognizer.transcribe, audio, language, hint)
+        loudness = loudness or self.loudness
+        level, usual, tone = speech_level(audio), loudness.usual, ""
+        if text:
+            tone = loudness.judge(level)
+        log.info("heard %.1fs of speech%s: %r", seconds,
+                 f" ({level:.0f} dB, usual {usual:.0f}{', ' + tone if tone else ''})"
+                 if level is not None and usual is not None else "", text)
+        return text, tone
 
     def close(self) -> None:
         self._recorder.close()
