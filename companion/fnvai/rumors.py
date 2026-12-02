@@ -6,16 +6,17 @@ of the same factions and people in the same place hear of it once enough game ti
 and forget it after a while. Time is the game's own clock (GameDaysPassed), so waiting or sleeping
 spreads word, and loading an earlier save drops rumours from the future it no longer has.
 
-Rumours are kept on disk per player character, so they survive restarts of the companion.
+Rumours are kept per player character (store.py, cache/fnvai.db), so they survive restarts of the
+companion; the newest `max_kept` about each player, so the store doesn't grow without end.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+
+from .store import Store
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +58,9 @@ class RumorsConfig:
     max_known: int = 4         # newest rumours an NPC brings to a conversation
     deed_kills: int = 3        # killing this many in one place is news across the whole Mojave...
     deed_hours: float = 24.0   # ...after this many game hours
+    # Rumours kept about each player, the newest; older ones are forgotten for good. Far more than NPCs
+    # ever bring up (max_known, forget_days): what's beyond only matters after loading a much older save.
+    max_kept: int = 300
 
 
 def faction_keys(actor: dict) -> list[str]:
@@ -165,22 +169,25 @@ def game_hours(player: dict | None) -> float | None:
 
 
 class Rumors:
-    def __init__(self, path: Path, config: RumorsConfig | None = None):
-        self._path = path
+    def __init__(self, store: Store | None, config: RumorsConfig | None = None):
+        """`store`: where they are kept (None: in RAM only)."""
+        self._store = store
         self.config = config or RumorsConfig()
         self._all: dict[str, list[Rumor]] = {}  # player name -> rumours about them
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            self._all = {player: _add_up(player, [_read(r) for r in items]) for player, items in raw.items()}
-        except FileNotFoundError:
-            pass
-        except (ValueError, TypeError) as error:
-            log.warning("rumours: could not read %s (%s); starting afresh", path, error)
+        for player, items in (store.rumors() if store is not None else {}).items():
+            try:
+                self._all[player] = _add_up(player, [_read(r) for r in items])
+            except (ValueError, TypeError, KeyError) as error:
+                log.warning("rumours: could not read those about %s (%s); starting afresh", player, error)
 
-    def _save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        data = {player: [asdict(r) for r in items] for player, items in self._all.items() if items}
-        self._path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    def _save(self, *players: str) -> None:
+        """Keeps what changed: the rumours about `players`, the newest max_kept of each."""
+        for player in players:
+            items = self._all.get(player) or []
+            if len(items) > self.config.max_kept > 0:
+                del items[:-self.config.max_kept]
+            if self._store is not None:
+                self._store.put_rumors(player, [asdict(r) for r in items])
 
     def add(self, player: str, text: str, hours: float, witnesses: list[dict], regions: list[str],
             public: bool = False, secret: str = "none") -> None:
@@ -220,7 +227,7 @@ class Rumors:
         log.info("rumour about %s: %s (%s%s%sfactions %d, places %s)", player, rumor.text,
                  "retold; " if same is not None else "", f"only {rumor.source} was there; " if private else "",
                  promise, len(rumor.factions), ", ".join(rumor.places) or "none")
-        self._save()
+        self._save(player)
 
     def add_death(self, player: str, name: str, hours: float, witnesses: list[dict], regions: list[str],
                   place: str = "", at: dict | None = None) -> None:
@@ -240,7 +247,7 @@ class Rumors:
         fight = next(r for r in reversed(items) if r.deed and _where(r) == _where(rumor))
         log.info("rumour about %s: %s (factions %d, places %s)", player, fight.text, len(fight.factions),
                  ", ".join(fight.places) or "none")
-        self._save()
+        self._save(player)
 
     def hush(self, player: str, ref: int, hours: float, within: float | None = None) -> int:
         """The NPC `ref` promised `player` to keep quiet: what only they know and haven't told yet stays
@@ -255,7 +262,7 @@ class Rumors:
                 hushed += 1
         if hushed:
             log.info("rumours: %d about %s will stay untold (a promise of silence)", hushed, player)
-            self._save()
+            self._save(player)
         return hushed
 
     def _private_delay(self, rumor: Rumor) -> float:
@@ -264,17 +271,16 @@ class Rumors:
 
     def witness_died(self, ref: int, hours: float) -> None:
         """A witness is dead: they tell nobody anything from now on."""
-        changed = False
-        for items in self._all.values():
+        changed = []
+        for player, items in self._all.items():
             for rumor in items:
                 if ref in rumor.witnesses:
                     rumor.witnesses.remove(ref)
-                    changed = True
+                    changed.append(player)
                     if not rumor.witnesses:
                         rumor.silenced = hours
                         log.info("rumours: the last witness of %r is dead", rumor.text)
-        if changed:
-            self._save()
+        self._save(*dict.fromkeys(changed))
 
     def revived(self, player: str, name: str) -> None:
         """`name` got back up (essential, or only knocked out): not one of the dead after all."""
@@ -287,7 +293,7 @@ class Rumors:
                     rumor.text = _deed_text(player, rumor)
                 else:
                     self._all[player].remove(rumor)
-                self._save()
+                self._save(player)
                 return
 
     def count(self) -> int:
@@ -297,7 +303,8 @@ class Rumors:
         """Nobody has heard anything about anyone. Returns how many rumours there were."""
         removed = self.count()
         self._all = {}
-        self._path.unlink(missing_ok=True)
+        if self._store is not None:
+            self._store.wipe_rumors()
         log.info("rumours: wiped (%d)", removed)
         return removed
 
@@ -308,7 +315,7 @@ class Rumors:
         if len(kept) != len(items):
             log.info("rumours: %d from a later game time dropped", len(items) - len(kept))
             self._all[player] = kept
-            self._save()
+            self._save(player)
 
     def known_by(self, npc: dict, player: str, hours: float | None, regions: list[str]) -> list[str]:
         """What `npc` has heard about `player` by now, oldest first."""

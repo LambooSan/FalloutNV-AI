@@ -24,6 +24,7 @@ from .model_loader import ModelLoader, server_root
 from .providers import INLINE, MOCK
 from .rumors import Rumors
 from .speech import Player, Speech
+from .store import Store
 from .stress import Stresser
 from .tts import create_engine
 from .vision import FrameGrabber, Sight, VisionModel
@@ -94,6 +95,7 @@ class Runtime:
         self.status = status
         self.flags = flags or Flags()
         self.sessions: set = set()  # connected games; told when the config changes
+        self.store: Store | None = None  # memories and rumours, cache/fnvai.db (None: in RAM only)
         self._game: tuple | None = None  # (data_dir, send, game_audio) for a speech engine built later
         self._tasks: set[asyncio.Task] = set()
 
@@ -109,12 +111,15 @@ class Runtime:
     def build(cls, config: Config, flags: Flags) -> Runtime:
         config = cls.prepared(config, flags)
         _log_models(config, flags)
-        memory = None
+        memory, store = None, None
         if not flags.mock:
-            memory = Memories(config.history_turns * 3, CACHE_DIR / "memory", config.memory)
+            store = Store(CACHE_DIR / "fnvai.db")
+            store.import_legacy(CACHE_DIR / "memory", CACHE_DIR / "rumors.json")  # kept in files before
+            memory = Memories(config.history_turns * 3, store, config.memory)
         dialogue = Dialogue(create_model(config.models["dialogue"]), config.history_turns,
                             Lore(COMPANION_DIR / "lore"), memory)
         runtime = cls(config, dialogue, flags=flags)
+        runtime.store = store
         runtime.dialogue.rumors = runtime._rumors(config)
         runtime.voice = runtime._voice(config)
         runtime.speech = runtime._speech(config)
@@ -126,7 +131,7 @@ class Runtime:
 
     def _rumors(self, config: Config) -> Rumors | None:
         if config.rumors.enabled and config.actions_enabled and not self.flags.mock:  # the actions model writes them
-            return Rumors(CACHE_DIR / "rumors.json", config.rumors)
+            return Rumors(self.store, config.rumors)
         return None
 
     def _voice(self, config: Config) -> VoiceInput | None:
@@ -199,6 +204,8 @@ class Runtime:
             self.voice.close()
         if self.speech is not None:
             self.speech.close()
+        if self.store is not None:
+            self.store.close()
 
     # --- config.yaml saved --------------------------------------------------------------------------
 

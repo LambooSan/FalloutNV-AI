@@ -334,8 +334,8 @@ const SECTIONS = {
       {k: "wait_seconds", label: tr("Wait for the description, s", "Ждать описание, с"), num: true, step: 0.5},
       {k: "timeout_seconds", label: tr("Model timeout, s", "Таймаут модели, с"), num: true},
     ]},
-    {path: "memory", title: tr("NPC memory", "Память NPC"), about: tr("Kept in cache/memory, per player character. Loading a save forgets what came after it.",
-                                                                     "Хранится в cache/memory, отдельно для каждого персонажа. Загрузка сейва забывает то, что было после него."), fields: [
+    {path: "memory", title: tr("NPC memory", "Память NPC"), about: tr("Kept in cache/fnvai.db, per player character (in co-op: the host's). Loading a save forgets what came after it.",
+                                                                     "Хранится в cache/fnvai.db, отдельно для каждого персонажа (в коопе — хоста). Загрузка сейва забывает то, что было после него."), fields: [
       {k: "keep", label: tr("Remember across restarts", "Помнить между перезапусками"), bool: true},
       {k: "summarize", label: tr("Boil old lines down to a gist", "Сжимать старое в суть"), bool: true},
       {k: "max_gists", label: tr("Gists per NPC", "Записей сути на NPC"), num: true},
@@ -349,6 +349,8 @@ const SECTIONS = {
       {k: "max_known", label: tr("Rumours in a conversation", "Слухов в разговоре"), num: true},
       {k: "deed_kills", label: tr("A fight this deadly…", "Бой с таким числом убитых…"), num: true},
       {k: "deed_hours", label: tr("…is known everywhere in, h", "…знает всё Мохаве через, ч"), num: true},
+      {k: "max_kept", label: tr("Rumours kept per player", "Хранить слухов на игрока"), num: true,
+        hint: tr("the newest; older ones are forgotten for good", "самые новые; более старые забываются насовсем")},
     ]},
   ],
   system: [

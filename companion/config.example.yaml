@@ -181,11 +181,12 @@ rumors:
   max_known: 4                     # newest rumours an NPC brings to a conversation
   deed_kills: 3                    # a fight that left this many dead (killing is added up per place)...
   deed_hours: 24                   # ...is known across the whole Mojave after this many game hours
+  max_kept: 300                    # rumours kept about each player (cache/fnvai.db); older ones are forgotten
 
 # How many past exchanges with each NPC are kept in the prompt.
 history_turns: 10
 
-# What NPCs remember beyond that, in cache/memory/<character>/.
+# What NPCs remember beyond that, in cache/fnvai.db, per player character (in co-op: the host's).
 memory:
   keep: true                       # remember across companion restarts; loading a save forgets what came after it
   summarize: true                  # older lines become a sentence or two of gist (one dialogue model call)

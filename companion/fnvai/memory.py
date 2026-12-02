@@ -4,18 +4,18 @@ Recent lines become the chat history of the NPC's next reply. Lines that fall ou
 boiled down by the dialogue model to a sentence or two ("Курьер грозился сжечь салун, но заплатил
 50 крышек"), which the NPC keeps for a long time.
 
-With a directory, memory is kept on disk per player character and per NPC, so it survives restarts
-of the companion. Every line carries the game time (GameDaysPassed) it was said at: loading an
+With a store (store.py, cache/fnvai.db), memory is kept per world (player character) and per NPC, so it
+survives restarts of the companion. Every line carries the game time (GameDaysPassed) it was said at: loading an
 earlier save drops what happened after it, as with rumours.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+
+from .store import Store
 
 log = logging.getLogger(__name__)
 
@@ -76,12 +76,12 @@ def ago(hours: float) -> str:
 
 
 class Memories:
-    def __init__(self, limit: int, directory: Path | None = None, config: MemoryConfig | None = None):
-        """`limit`: lines kept as history per NPC; `directory`: where to keep them (None: in RAM only)."""
+    def __init__(self, limit: int, store: Store | None = None, config: MemoryConfig | None = None):
+        """`limit`: lines kept as history per NPC; `store`: where to keep them (None: in RAM only)."""
         self.limit = max(limit, 1)
         self.config = config or MemoryConfig()
-        self._home = directory
-        self._directory = directory if self.config.keep else None
+        self._store = store
+        self._kept = store if self.config.keep else None
         self._npcs: dict[int, _Npc] = {}
         self.player = ""
         self.hours: float | None = None  # game time of the latest message from the game
@@ -90,21 +90,15 @@ class Memories:
         """New settings from a saved config.yaml; what is remembered stays."""
         self.limit = max(limit, 1)
         self.config = config
-        self._directory = self._home if config.keep else None
+        self._kept = self._store if config.keep else None
 
     @property
     def chunk(self) -> int:
         """Lines summarized at a time; history grows to limit + chunk before they are taken out."""
         return max(self.limit // 3, 2) if self.config.summarize else 1
 
-    def _folder(self, player: str | None = None) -> Path | None:
-        if self._directory is None:
-            return None
-        return self._directory / _folder_name(player or self.player)
-
-    def _file(self, ref: int) -> Path | None:
-        folder = self._folder()
-        return folder / f"{ref:08X}.json" if folder else None
+    def _world(self) -> str:
+        return _folder_name(self.player)
 
     def use(self, player: str, hours: float | None) -> None:
         """Whose game this is and what time it is; another character has their own memories."""
@@ -118,23 +112,18 @@ class Memories:
         if ref in self._npcs:
             return self._npcs[ref]
         npc = _Npc()
-        path = self._file(ref)
-        if path is not None and path.exists():
+        if self._kept is not None:
             try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                npc = _read(raw)
+                raw = self._kept.npc(self._world(), ref)
+                npc = _read(raw) if raw is not None else npc
             except (ValueError, TypeError) as error:
-                log.warning("memory: could not read %s (%s); starting afresh", path, error)
+                log.warning("memory: could not read %08X of %s (%s); starting afresh", ref, self._world(), error)
         self._npcs[ref] = npc
         return npc
 
     def _save(self, ref: int) -> None:
-        path = self._file(ref)
-        if path is None:
-            return
-        npc = self._npc(ref)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, npc)
+        if self._kept is not None:
+            self._kept.put_npc(self._world(), ref, _data(self._npc(ref)))
 
     def note(self, ref: int, name: str | None, edid: str | None) -> None:
         """Who `ref` is; kept with their memories (saved with the next line) for the settings panel."""
@@ -189,14 +178,12 @@ class Memories:
         In RAM only: everything belongs to the old game."""
         self._npcs.clear()
         self.use(player, hours)
-        folder = self._folder()
-        if folder is None or hours is None:
-            if self._directory is None:
+        if self._kept is None or hours is None:
+            if self._kept is None:
                 log.info("memory: forgotten (not kept between loads)")
             return
         dropped = 0
-        for path in folder.glob("*.json") if folder.exists() else []:
-            ref = int(path.stem, 16)
+        for ref in self._kept.npc_refs(self._world()):
             npc = self._npc(ref)
             lines = [h for h in npc.lines if h.hours is None or h.hours <= hours + 0.01]
             gists = [g for g in npc.gists if g.hours is None or g.hours <= hours + 0.01]
@@ -212,32 +199,25 @@ class Memories:
     # These run on the companion's event loop (the panel hands them over), like everything else here.
 
     def count(self) -> int:
-        """NPCs with memories: on disk for every player character, or in RAM when they aren't kept."""
-        if self._home is not None and self._home.exists():
-            return sum(1 for _ in self._home.rglob("*.json"))
+        """NPCs with memories: kept for every player character, or in RAM when they aren't kept."""
+        if self._store is not None:
+            return self._store.count_npcs()
         return len(self._npcs)
 
     def wipe(self) -> int:
         """Every NPC forgets everything, for every player character. Returns how many NPCs had memories."""
         removed = self.count()
         self._npcs.clear()
-        if self._home is not None and self._home.exists():
-            for path in self._home.rglob("*.json"):
-                path.unlink()
-            for folder in sorted((d for d in self._home.rglob("*") if d.is_dir()), reverse=True):
-                if not any(folder.iterdir()):
-                    folder.rmdir()
+        if self._store is not None:
+            self._store.wipe_memory()
         log.info("memory: wiped (%d NPCs)", removed)
         return removed
 
 
     def folders(self) -> list[str]:
-        """Players with memories on disk, the current one first, then the most recently played."""
+        """Players with memories kept, the current one first, then the most recently played."""
         current = _folder_name(self.player) if self.player else ""
-        found = []
-        if self._home is not None and self._home.exists():
-            found = sorted((d for d in self._home.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
-        names = [d.name for d in found]
+        names = self._store.worlds() if self._store is not None else []
         if current:
             names = [current] + [n for n in names if n != current]
         return names
@@ -248,25 +228,21 @@ class Memories:
     def _get(self, folder: str, ref: int) -> _Npc:
         if self._is_current(folder):
             return self._npc(ref)
-        path = self._home / folder / f"{ref:08X}.json" if self._home else None
-        if path is None or not path.exists():
-            return _Npc()
-        return _read(json.loads(path.read_text(encoding="utf-8")))
+        raw = self._store.npc(folder, ref) if self._store is not None else None
+        return _read(raw) if raw is not None else _Npc()
 
     def _put(self, folder: str, ref: int, npc: _Npc) -> None:
         if self._is_current(folder):
             self._npcs[ref] = npc
             self._save(ref)
             return
-        if self._home is None:
+        if self._store is None:
             raise ValueError("memories are not kept on disk")
-        _write(self._home / folder / f"{ref:08X}.json", npc)
+        self._store.put_npc(folder, ref, _data(npc))
 
     def known(self, folder: str) -> list[dict]:
         """Every NPC with memories of this player: ref, who they are, how much they remember."""
-        refs: set[int] = set()
-        if self._home is not None and (self._home / folder).exists():
-            refs |= {int(p.stem, 16) for p in (self._home / folder).glob("*.json") if re.fullmatch(r"[0-9A-Fa-f]{8}", p.stem)}
+        refs: set[int] = set(self._store.npc_refs(folder)) if self._store is not None else set()
         if self._is_current(folder):
             refs |= {ref for ref, npc in self._npcs.items() if npc.lines or npc.gists}
         result = []
@@ -315,11 +291,10 @@ def _read(raw: dict) -> _Npc:
                 dict(raw.get("who") or {}), [QuestNews(**q) for q in raw.get("quests", [])])
 
 
-def _write(path: Path, npc: _Npc) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _data(npc: _Npc) -> dict:
     data = {"lines": [asdict(h) for h in npc.lines], "gists": [asdict(g) for g in npc.gists]}
     if npc.who:
         data["who"] = npc.who
     if npc.quests:
         data["quests"] = [asdict(q) for q in npc.quests]
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return data

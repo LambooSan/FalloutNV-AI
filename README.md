@@ -175,7 +175,7 @@ docs/                lore format and background world notes (Russian)
 
 ### Privacy
 
-Voice input records only while the key is held (0.3 s in-memory pre-roll). Vision grabs only the game window, only at push-to-talk, and never writes frames to disk. Nothing leaves the machine unless a model in `models:` points at a cloud endpoint, or `tts.engine` is a cloud service (`edge`, a cloud `openai_compatible`, `elevenlabs`: they get the NPC lines; `elevenlabs` with `clone_game_voices` also gets clips of the game's voice acting).
+Voice input records only while the key is held (0.3 s in-memory pre-roll). Vision grabs only the game window, only at push-to-talk, and never writes frames to disk. Nothing leaves the machine unless a model in `models:` points at a cloud endpoint, or `tts.engine` is a cloud service (`edge`, a cloud `openai_compatible`, `elevenlabs`: they get the NPC lines; `elevenlabs` with `clone_game_voices` also gets clips of the game's voice acting). Through `fnvai relay`, a friend's push-to-talk audio and, when NPCs look, a frame of their game go to the companion's computer (unencrypted: over the internet, prefer a VPN such as Tailscale or ZeroTier). NPC memories and rumours stay on the companion's computer, in `companion/cache/fnvai.db`; the settings panel's *System* tab clears them (files kept by older versions are read in once and left as `*.migrated`).
 
 ### Licensing notes
 
@@ -352,7 +352,7 @@ docs/                формат лора и заметки о мире игр�
 
 ### Приватность
 
-Микрофон пишет только пока зажата клавиша (0,3 с предзаписи в памяти). Зрение захватывает только окно игры, только в момент нажатия рации, и никогда не сохраняет кадры на диск. Ничего не покидает компьютер, если только модель в `models:` не указывает на облачный сервер или `tts.engine` — облачный сервис (`edge`, облачный `openai_compatible`, `elevenlabs`: им уходят реплики NPC; `elevenlabs` с `clone_game_voices` получает ещё и фрагменты озвучки игры).
+Микрофон пишет только пока зажата клавиша (0,3 с предзаписи в памяти). Зрение захватывает только окно игры, только в момент нажатия рации, и никогда не сохраняет кадры на диск. Ничего не покидает компьютер, если только модель в `models:` не указывает на облачный сервер или `tts.engine` — облачный сервис (`edge`, облачный `openai_compatible`, `elevenlabs`: им уходят реплики NPC; `elevenlabs` с `clone_game_voices` получает ещё и фрагменты озвучки игры). Через `fnvai relay` звук рации друга и, когда NPC смотрят, кадр его игры уходят на компьютер компаньона (без шифрования: через интернет лучше через VPN вроде Tailscale или ZeroTier). Память NPC и слухи хранятся на компьютере компаньона, в `companion/cache/fnvai.db`; очистить их можно на вкладке *Система* панели (файлы старых версий читаются один раз и остаются как `*.migrated`).
 
 ### Лицензии
 

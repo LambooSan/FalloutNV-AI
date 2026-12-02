@@ -1,5 +1,6 @@
 from fnvai.prompts import build_system_prompt
 from fnvai.rumors import Rumors, RumorsConfig
+from fnvai.store import Store
 
 SALOON = {"mod": "FalloutNV.esm", "id": 0x1234}
 GOODSPRINGS = {"mod": "FalloutNV.esm", "id": 0x104C6E}
@@ -12,7 +13,7 @@ THREAT = "Курьер пригрозил Труди, что сожжёт сал
 
 
 def test_word_spreads_to_faction_and_place_after_a_while(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, forget_days=1))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, forget_days=1))
     rumors.add("Курьер", THREAT, 100.0, [TRUDY, PATRON], ["goodsprings"])
     assert rumors.known_by(TRUDY, "Курьер", 100.0, []) == []  # she was there: she remembers the talk itself
     assert rumors.known_by(SUNNY, "Курьер", 101.0, []) == []          # too soon
@@ -25,7 +26,7 @@ def test_word_spreads_to_faction_and_place_after_a_while(tmp_path):
 
 
 def test_a_talk_nobody_overheard_gets_out_only_as_the_npcs_own_story(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
     rumors.add("Курьер", THREAT, 100.0, [TRUDY], ["goodsprings"])
     assert rumors.known_by(TRUDY, "Курьер", 100.0, []) == []  # she was there: she remembers the talk itself
     assert rumors.known_by(LOCAL, "Курьер", 130.0, []) == []                    # nobody in the saloon overheard
@@ -36,20 +37,18 @@ def test_a_talk_nobody_overheard_gets_out_only_as_the_npcs_own_story(tmp_path):
 
 
 def test_a_body_is_seen_by_all_and_old_private_talks_stay_private(tmp_path):
-    import json
-
-    path = tmp_path / "rumors.json"
+    path = Store(tmp_path / "fnvai.db")
     rumors = Rumors(path, RumorsConfig(spread_hours=2))
     rumors.add("Курьер", "Чет was killed.", 100.0, [TRUDY], ["goodsprings"], public=True)
     assert rumors.known_by(LOCAL, "Курьер", 103.0, []) == ["Чет was killed."]
 
     old = {"text": THREAT, "hours": 100.0, "witnesses": [1], "factions": [], "places": ["goodsprings"]}
-    path.write_text(json.dumps({"Курьер": [old]}, ensure_ascii=False), encoding="utf-8")
+    path.put_rumors("Курьер", [old])  # as an older companion kept it
     assert Rumors(path).known_by(STRANGER, "Курьер", 103.0, ["goodsprings"]) == []
 
 
 def test_rumors_survive_restart_and_rewind_with_saves(tmp_path):
-    path = tmp_path / "rumors.json"
+    path = Store(tmp_path / "fnvai.db")
     Rumors(path).add("Курьер", THREAT, 100.0, [TRUDY, PATRON], [])
     rumors = Rumors(path)
     assert rumors.known_by(SUNNY, "Курьер", 103.0, []) == [THREAT]
@@ -63,7 +62,7 @@ def test_prompt_lists_rumors():
 
 
 def test_the_same_talk_retold_replaces_its_rumour(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2))
     boone = {"ref_id": 9, "name": "Бун", "factions": [], "location": {"cell_key": SALOON}}
     rumors.add("Курьер", "Бун и Курьер обсуждали похищение жены Буна легионом Цезаря.", 100.0, [boone, PATRON], [])
     rumors.add("Курьер", "Бун и Курьер договорились о передаче документов о похищении жены Буна.", 101.0,
@@ -75,7 +74,7 @@ def test_the_same_talk_retold_replaces_its_rumour(tmp_path):
 
 
 def test_killing_in_one_place_adds_up_to_one_fight_that_everyone_hears_of(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, deed_hours=24, deed_kills=3))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, deed_hours=24, deed_kills=3))
     camp = {"ref_id": 50, "name": "Раб", "factions": [{"key": {"mod": "FalloutNV.esm", "id": 9}}]}
     for name in ("Легионер", "Легионер", "Декан"):
         rumors.add_death("Курьер", name, 100.0, [camp], ["cottonwood"], "Коттонвуд-Коув")
@@ -89,7 +88,7 @@ def test_killing_in_one_place_adds_up_to_one_fight_that_everyone_hears_of(tmp_pa
 
 
 def test_someone_who_got_back_up_is_not_counted_dead(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json")
+    rumors = Rumors(Store(tmp_path / "fnvai.db"))
     for name in ("Кенни", "Легионер", "Легионер"):
         rumors.add_death("Курьер", name, 100.0, [TRUDY], ["cottonwood"], "")
     rumors.revived("Курьер", "Кенни")
@@ -99,7 +98,7 @@ def test_someone_who_got_back_up_is_not_counted_dead(tmp_path):
 
 
 def test_word_needs_a_witness_who_lives_to_tell_it(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, deed_hours=24, deed_kills=3))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, deed_hours=24, deed_kills=3))
     camp = {"ref_id": 50, "name": "Раб", "location": {}}
     for name in ("Легионер", "Легионер", "Декан"):
         rumors.add_death("Курьер", name, 100.0, [camp], ["cottonwood"], "Коттонвуд-Коув")
@@ -111,7 +110,7 @@ def test_word_needs_a_witness_who_lives_to_tell_it(tmp_path):
 
 
 def test_a_witness_who_had_time_to_talk_before_dying_spread_it(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2))
     rumors.add("Курьер", THREAT, 100.0, [TRUDY, PATRON], ["goodsprings"])
     rumors.witness_died(TRUDY["ref_id"], 101.0)
     rumors.witness_died(PATRON["ref_id"], 103.0)  # three hours after: they had told it by then
@@ -119,23 +118,23 @@ def test_a_witness_who_had_time_to_talk_before_dying_spread_it(tmp_path):
 
 
 def test_nobody_but_the_players_party_saw_it(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, deed_hours=24, deed_kills=1))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, deed_hours=24, deed_kills=1))
     rumors.add_death("Курьер", "Бандит", 100.0, [], ["goodsprings"], "", at={"ref_id": 5, "location": {}})
     assert rumors.known_by({"ref_id": 77}, "Курьер", 200.0, []) == []
 
 
 def test_a_promise_to_keep_quiet_holds_and_a_gossip_only_takes_longer(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
     rumors.add("Курьер", THREAT, 100.0, [TRUDY], ["goodsprings"], secret="kept")
     assert rumors.known_by(SUNNY, "Курьер", 130.0, []) == []  # she gave her word
-    other = Rumors(tmp_path / "other.json", RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
+    other = Rumors(Store(tmp_path / "other.db"), RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
     other.add("Курьер", THREAT, 100.0, [TRUDY], ["goodsprings"], secret="leaked")
     assert other.known_by(SUNNY, "Курьер", 113.0, []) == []  # holds her tongue a while...
     assert other.known_by(SUNNY, "Курьер", 125.0, []) != []  # ...then tells it anyway
 
 
 def test_a_promise_binds_only_the_one_who_made_it(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2))
     stranger = {"ref_id": 6, "name": "Бродяга", "factions": [{"key": {"mod": "FalloutNV.esm", "id": 7}}],
                 "location": {"cell_key": SALOON}}
     rumors.add("Курьер", THREAT, 100.0, [TRUDY, stranger], ["goodsprings"], secret="kept")
@@ -144,7 +143,7 @@ def test_a_promise_binds_only_the_one_who_made_it(tmp_path):
 
 
 def test_dont_tell_anyone_hushes_what_she_alone_knows_and_has_not_told_yet(tmp_path):
-    rumors = Rumors(tmp_path / "rumors.json", RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
+    rumors = Rumors(Store(tmp_path / "fnvai.db"), RumorsConfig(spread_hours=2, private_spread_hours=12, forget_days=3))
     rumors.add("Курьер", "Курьер признался Труди в старом долге.", 80.0, [TRUDY], [])  # told long ago
     rumors.add("Курьер", THREAT, 100.0, [TRUDY], ["goodsprings"])
     rumors.add("Курьер", "Курьер пригрозил Санни.", 100.0, [SUNNY], [])  # someone else's to tell

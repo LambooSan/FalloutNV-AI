@@ -6,6 +6,7 @@ import yaml
 
 from fnvai import web
 from fnvai.config import Config, load_config
+from fnvai.store import Store
 
 
 def test_old_config_comes_out_in_the_models_layout_and_saves_back(tmp_path):
@@ -245,7 +246,7 @@ def characters_panel(tmp_path, monkeypatch):
     status = web.Status(Config(), tmp_path / "config.yaml", ["dialogue"])
     status.lore = Lore(lore_dir, index)
     status.reload_lore = lambda: (status.lore.reload(), "reloaded")[1]
-    status.memory = Memories(10, tmp_path / "memory")
+    status.memory = Memories(10, Store(tmp_path / "fnvai.db"))
     status.memory.use("Курьер", 100)
     status.memory.add(0x10A0C1, Heard(0x10A0C1, "Чет", "Курьер", "Кредита не даю.", 99))
     status._catalog = Catalog([
@@ -360,11 +361,12 @@ def test_clearing_the_cache_wipes_memories_and_rumours_only_when_confirmed(tmp_p
     from fnvai.memory import Heard, Memories
     from fnvai.rumors import Rumors
 
-    memory = Memories(10, tmp_path / "memory")
+    store = Store(tmp_path / "fnvai.db")
+    memory = Memories(10, store)
     for player in ("Курьер", "Другой"):
         memory.use(player, 100)
         memory.add(2, Heard(0x14, player, "Труди", "Привет", 100))
-    rumors = Rumors(tmp_path / "rumors.json")
+    rumors = Rumors(store)
     rumors.add("Курьер", "Курьер пригрозил Труди.", 100.0, [{"ref_id": 2}, {"ref_id": 3}], [])
     status = web.Status(Config(), tmp_path / "config.yaml", ["dialogue"])
     status.memory, status.dialogue = memory, SimpleNamespace(rumors=rumors)
@@ -375,7 +377,7 @@ def test_clearing_the_cache_wipes_memories_and_rumours_only_when_confirmed(tmp_p
     assert web.cache_info(status)["memory"] == 2  # nothing touched without the word
 
     assert web.clear_cache(status, {"memory": True, "rumors": False, "confirm": "очистить"}) == {"memory": 2}
-    assert memory.lines(2) == [] and not list((tmp_path / "memory").rglob("*.json"))
+    assert memory.lines(2) == [] and store.count_npcs() == 0
     assert rumors.count() == 1
     assert web.clear_cache(status, {"rumors": True, "confirm": "clear"}) == {"rumors": 1}
-    assert not (tmp_path / "rumors.json").exists() and Rumors(tmp_path / "rumors.json").count() == 0
+    assert store.rumors() == {} and Rumors(store).count() == 0
