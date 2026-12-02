@@ -26,4 +26,8 @@ namespace fnvai::coop
 	// The host's reference for one in this game: the same id unless this is a friend's game and the
 	// host's game made the actor while playing. 0: made here, not a copy of the host's.
 	std::uint32_t HostRefOf(std::uint32_t localRef);
+
+	// The actor standing for co-op player `id` in this game (their stand-in; 0x14 for this player).
+	// 0: not here, or a co-op build without API v2.
+	std::uint32_t PlayerRefOf(std::uint8_t id);
 }

@@ -56,9 +56,9 @@ namespace fnvai
 	// Whether talking gestures would look right: a standing, unarmed human not in combat.
 	bool CanGesture(TESObjectREFR* ref);
 	// Living actors within maxDistance who are in combat (with the player or anyone).
-	std::vector<TESObjectREFR*> ActorsInCombat(float maxDistance);
+	std::vector<TESObjectREFR*> ActorsInCombat(float maxDistance, TESObjectREFR* center = nullptr);
 	// Every living actor within maxDistance of the player, in no particular order.
-	std::vector<TESObjectREFR*> ActorsAround(float maxDistance);
+	std::vector<TESObjectREFR*> ActorsAround(float maxDistance, TESObjectREFR* center = nullptr);
 	bool InCombat(TESObjectREFR* ref);
 	bool IsPlayerTeammate(TESObjectREFR* ref);
 	// Reputation and the per-faction crime flags (GetReputation, GetReputationThreshold,

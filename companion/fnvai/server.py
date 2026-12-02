@@ -24,6 +24,7 @@ from .language import detect_language
 from .llm import describe_failure, log_failure
 from .lore import CustomAction, parse_quest_states
 from .npcs import Catalog
+from .party import Chorus, Nearby, host_ref, run_shared, world_of
 from .condition import travels_with_player
 from .memory import QuestNews
 from .quests import QuestBook, changes
@@ -62,6 +63,7 @@ NOTICES = {
                           "en": "Voice input unavailable, see the companion window"},
     "mute": {"ru": "{name} не умеет говорить", "en": "{name} can't talk"},
     "nobody": {"ru": "Рядом некому ответить", "en": "Nobody around to answer"},
+    "busy": {"ru": "{name} занят разговором с {who}", "en": "{name} is talking with {who}"},
     "player_lacks_caps": {"ru": "Не хватает крышек", "en": "Not enough caps"},
     "player_lacks_item": {"ru": "У вас этого нет", "en": "You don't have that"},
     "player_wears_item": {"ru": "Это надето на вас: снимите, если хотите отдать",
@@ -156,6 +158,8 @@ class GameSession:
         self._game_audio = False  # the plugin plays NPC voices in the game itself
         self._loudness = Loudness(runtime.config.voice.loud_db)  # this player's usual level
         self._voices: tuple | None = None  # (Speech, where this game's NPC voices play), see _voice_player
+        self._near = Nearby()  # NPCs this game reported near its player lately, to hear others' talks
+        self._warned_no_host = False
         self._generic: frozenset[str] = frozenset()  # names many NPCs share: "Житель Гудспрингс"
         self._quests_before = None  # the last quest report, to see what moved on with companions around
         self._looking: asyncio.Task | None = None  # vision started at push-to-talk, used by the reply
@@ -201,6 +205,29 @@ class GameSession:
             self._voices = (speech, player)
         return self._voices[1]
 
+    @property
+    def world(self) -> str | None:
+        """The co-op session this game shares with other connected games; None: its own world."""
+        return world_of(self.coop)
+
+    def _floor_key(self, npc: dict) -> tuple:
+        return (self.world or id(self), host_ref(npc) or npc.get("ref_id"))
+
+    def _listeners(self, npc: dict) -> list[tuple["GameSession", int]]:
+        """Other players' games where `npc` stands within earshot: (that game, the NPC's id there)."""
+        world, ref = self.world, host_ref(npc)
+        if world is None or ref is None:
+            return []
+        radius = self._config.conversation.hearing_radius
+        found = []
+        for other in list(self._runtime.sessions):
+            if other is self or other.world != world:
+                continue
+            local = other._near.local(ref, radius)
+            if local is not None:
+                found.append((other, local))
+        return found
+
     def _world(self, message: dict) -> None:
         """In a friend's co-op game the world is the host's: NPCs keep one memory of everyone who spoke
         to them, filed under the host's character, and the friend's loading a save rewinds nothing."""
@@ -228,6 +255,10 @@ class GameSession:
     async def handle(self, message: dict) -> None:
         kind = message.get("type")
         self._world(message)
+        if kind == "game_loaded":
+            self._near.forget()
+        else:
+            self._near.note(message)
         self._mark_generic(message)
         self._mark_awake(message)
         if kind != "game_loaded" and "quests" in message:
@@ -519,6 +550,28 @@ class GameSession:
         if npc.get("sleeping"):  # spoken to in bed: they wake up and get to their feet while answering
             log.info("%s wakes up", npc.get("name"))
             await self.send({"type": "npc_wake", "ref_id": npc["ref_id"]})
+        if self.world is None:  # a game of its own: nobody else to wait for
+            await self._answer_on_the_floor(message, text, looking, npc, player, scene, quests, around)
+            return
+        # Co-op: another player talking with them first, this line waits its turn.
+        floor, key = self._runtime.floor, self._floor_key(npc)
+        busy_with = floor.holder(key)
+        if not await floor.take(key, self._player_name):
+            log.info("%s is still talking with %s: %s's line dropped", npc.get("name"), floor.holder(key),
+                     self._player_name)
+            if looking is not None:
+                looking.cancel()
+            await self.notice("busy", name=npc.get("name") or "?", who=floor.holder(key) or "?")
+            return
+        if busy_with:
+            log.info("%s was talking with %s; now %s's turn", npc.get("name"), busy_with, self._player_name)
+        try:
+            await self._answer_on_the_floor(message, text, looking, npc, player, scene, quests, around)
+        finally:
+            floor.give_back(key)
+
+    async def _answer_on_the_floor(self, message: dict, text: str, looking, npc: dict, player, scene,
+                                   quests, around) -> None:
         sight = await self._what_is_seen(looking)
         for loader in self._loaders:  # the server may have unloaded the model after idling
             await loader.ensure()
@@ -658,7 +711,47 @@ class GameSession:
                 steps.append(({"action": c.action, "item": c.item.key if c.item else None, "count": c.count,
                                "amount": c.amount}, _Step(c, player_name)))
         self._pending_actions.setdefault(npc["ref_id"], []).extend(step for _, step in steps)
-        await self.send({"type": "npc_actions", "ref_id": npc["ref_id"], "actions": [m for m, _ in steps]})
+        host = self._host_session()
+        if host is None:
+            await self.send({"type": "npc_actions", "ref_id": npc["ref_id"], "actions": [m for m, _ in steps]})
+            return
+        await self._act_in_both_games(host, npc, [m for m, _ in steps])
+
+    def _host_session(self) -> "GameSession | None":
+        """In a friend's co-op game: the host's game, connected here too, where the NPCs really live."""
+        if self.coop.get("role") != "friend" or self.world is None:
+            return None
+        host = next((s for s in list(self._runtime.sessions)
+                     if s is not self and s.world == self.world and s.coop.get("role") == "host"), None)
+        if host is None and not self._warned_no_host:
+            self._warned_no_host = True
+            log.warning("co-op: the host's game isn't connected to this companion, so what NPCs do for %s happens "
+                        "in their game only, and the host's game may undo it", self._player_name)
+        return host
+
+    async def _act_in_both_games(self, host: "GameSession", npc: dict, actions: list[dict]) -> None:
+        """A friend's NPC: each step runs in the host's game, the friend's, or half in each (party.py), in
+        order, stopping at the first that fails; the NPC hears how it went as in one game."""
+        errands, ref, there = self._runtime.errands, npc["ref_id"], host_ref(npc) or npc["ref_id"]
+        me = self.coop.get("me", 0)
+
+        def in_hosts_game(action: dict):
+            return errands.run(host, there, action)
+
+        def in_friends_game(action: dict):
+            return errands.run(self, ref, action)
+
+        ok = True
+        for action in actions:
+            if ok:
+                result = await run_shared(action, in_hosts_game, in_friends_game, me, self._near.host_of)
+                log.info("%s for %s: %s %s%s", npc.get("name"), self._player_name, action.get("action"),
+                         "done" if result.get("ok") else "failed", "" if result.get("ok") else f" ({result.get('reason')})")
+            else:
+                result = {"ok": False, "reason": "skipped"}
+            ok = bool(result.get("ok"))
+            await self._on_action_result({"ref_id": ref, "action": action.get("action"), "ok": ok,
+                                          "reason": result.get("reason") or ""})
 
     def _carried(self, inventory: list | None, npc: dict, player_name: str) -> list:
         """What of the player's the NPC may take: named in the player's last lines. "Забирай" names nothing:
@@ -689,6 +782,9 @@ class GameSession:
         return " ".join(said[-2:])
 
     async def _on_action_result(self, message: dict) -> None:
+        if "step_id" in message:  # one a co-op step waits for (_act_in_both_games), maybe a friend's
+            self._runtime.errands.answer(message)
+            return
         ref = message.get("ref_id")
         pending = self._pending_actions.get(ref)
         if not pending:
@@ -860,6 +956,18 @@ class GameSession:
         if opening is None:
             return
         npc = opening.npc
+        floor, key = self._runtime.floor, self._floor_key(npc)
+        if self.world is not None and floor.spoke_lately(key):
+            return  # co-op: they just spoke in someone's game; not a second opening right away
+        if not await floor.take_now(key, player_name):
+            return
+        try:
+            await self._speak_up(message, opening, npc, player, player_name, quests)
+        finally:
+            floor.give_back(key)
+
+    async def _speak_up(self, message: dict, opening, npc: dict, player: dict, player_name: str, quests) -> None:
+        dialogue = self._dialogue
         talkers = [a for a in message.get("nearby") or [] if a.get("ref_id") and self._can_talk(a)]
         audience = [npc] + [a for a in talkers if a["ref_id"] != npc["ref_id"] and hears(a, self._config.conversation)]
         log.info("%s may speak up: %s", npc.get("name"), opening.reason)
@@ -902,9 +1010,16 @@ class GameSession:
             "speaker": npc.get("name") or "?",
             "text": shown,
         })
+        listeners = self._listeners(npc)
+        for other, local in listeners:  # co-op: the others near the NPC hear it too, at their copy of them
+            await other.send({"type": "npc_say", "ref_id": local, "speaker": npc.get("name") or "?", "text": shown})
+        if listeners:
+            log.info("%s is heard in %d other player's game(s) too", npc.get("name"), len(listeners))
         if self._speech is not None and (player := self._voice_player()) is not None:
             index = self._dialogue.lore.index if self._dialogue.lore else FormIndex()
-            await self._speech.say(npc, text, self.language, index, player)
+            others = [(voices, local) for other, local in listeners
+                      if getattr(voices := other._voice_player(), "in_game", False)]
+            await self._speech.say(npc, text, self.language, index, Chorus(player, others) if others else player)
 
 
 async def serve(runtime: Runtime, config_path: Path | None = None) -> None:

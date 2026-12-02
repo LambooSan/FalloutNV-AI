@@ -18,7 +18,7 @@
 
 #include <cstdint>
 
-#define NVCOOP_API_VERSION 1
+#define NVCOOP_API_VERSION 2  // 2: PlayerRefOf
 
 extern "C"
 {
@@ -48,6 +48,12 @@ extern "C"
         uint32_t (__cdecl* HostRefOf)(uint32_t localRef);
         // The other way round: this game's reference for the host's `hostRef`. 0: none here (yet).
         uint32_t (__cdecl* LocalRefOf)(uint32_t hostRef);
+
+        // --- version 2 (check `version` >= 2 and `size` before calling) ---
+
+        // The actor standing for player `id` in this game: this player's own character (0x14) for
+        // MyPlayerId(), else the stand-in co-op shows for them. 0: not here (another area, or no such player).
+        uint32_t (__cdecl* PlayerRefOf)(uint8_t id);
     };
 
     // The API if this co-op build provides `version` or later, else null.

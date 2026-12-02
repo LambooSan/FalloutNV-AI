@@ -119,7 +119,16 @@ Open the port (TCP 8765) in the firewall/router. Your own game connects as befor
 .venv\Scripts\python -m fnvai relay --server <server address>:8765 --token <the token>
 ```
 
-and the game as usual: FNVAI.ini keeps `Host=127.0.0.1`, the relay stands there (with `[AutoStart]`, put that relay line in `Args` and it starts with the game). The token is what keeps strangers from making your NPCs talk and running console lines in the game: share it only with the players. With New Vegas Co-op, NPCs in a friend's game remember into the host's world (one memory of everyone), and a friend loading the host's save rewinds nothing. **Not yet:** a reply is heard only by the player who spoke, and NPC actions (follow, trade, fight) don't stick in a friend's game; those come next.
+and the game as usual: FNVAI.ini keeps `Host=127.0.0.1`, the relay stands there (with `[AutoStart]`, put that relay line in `Args` and it starts with the game). The token is what keeps strangers from making your NPCs talk and running console lines in the game: share it only with the players. With New Vegas Co-op (the fork's API, in a session):
+
+- NPCs remember into the host's world (one memory of everyone), and a friend loading the host's save rewinds nothing.
+- Everyone standing near an NPC (`conversation.hearing_radius`) hears their reply: subtitles and the voice at the NPC in their own game. The voice is made once for all.
+- An NPC talks with one player at a time: another player's line to them waits until they're done (up to a minute, then "…is talking with …"). Different NPCs answer different players at once; a player alone never waits.
+- An NPC who just spoke doesn't open a new conversation in another player's game for a minute.
+
+- What an NPC does for a friend runs where it lives. The NPC's own doings (follow, wait, sleep, fight, make peace) run in the host's game, which moves the NPCs; a fight is with the friend's character there. A handover (give, sell, pay, return, patch up) is split: the NPC's half in the host's game, the friend's half in theirs, moving exactly what the other half did. Trading screens and reputation stay in the friend's game, as co-op keeps those in step itself.
+
+Limits: a follower follows the host's character (the group), not the friend. This needs the host's game connected to the same companion and the current FNVAI.dll in every game (a fight with a friend also needs the co-op fork's API v2); otherwise what NPCs do for a friend happens in the friend's game only, and the host's game may undo it.
 
 ### Settings panel
 
@@ -296,7 +305,16 @@ server:
 .venv\Scripts\python -m fnvai relay --server <адрес сервера>:8765 --token <токен>
 ```
 
-и запускает игру как обычно: в FNVAI.ini остаётся `Host=127.0.0.1`, там relay (с `[AutoStart]` эту строку relay можно указать в `Args`, и он стартует вместе с игрой). Токен защищает от чужих, которые иначе могли бы заставить ваших NPC говорить и выполнять консольные команды в игре: давайте его только игрокам. С New Vegas Co-op NPC в игре друга помнят в мир хоста (одна память обо всех), а загрузка сейва хоста у друга ничего не откатывает. **Пока нет:** ответ слышит только тот, кто говорил, а действия NPC (следовать, торговать, драться) в игре друга не закрепляются; это следующие этапы.
+и запускает игру как обычно: в FNVAI.ini остаётся `Host=127.0.0.1`, там relay (с `[AutoStart]` эту строку relay можно указать в `Args`, и он стартует вместе с игрой). Токен защищает от чужих, которые иначе могли бы заставить ваших NPC говорить и выполнять консольные команды в игре: давайте его только игрокам. С New Vegas Co-op (API форка, в сессии):
+
+- NPC помнят в мир хоста (одна память обо всех), а загрузка сейва хоста у друга ничего не откатывает.
+- Ответ NPC слышат все, кто стоит рядом с ним (`conversation.hearing_radius`): субтитры и голос у NPC в своей игре. Голос синтезируется один раз для всех.
+- NPC говорит с одним игроком за раз: реплика другого игрока ждёт, пока он закончит (до минуты, потом «…занят разговором с …»). Разные NPC отвечают разным игрокам одновременно; игрок в одиночной игре никогда не ждёт.
+- NPC, который только что говорил, минуту не начинает новый разговор в игре другого игрока.
+
+- То, что NPC делает для друга, выполняется там, где это живёт. Собственные действия NPC (следовать, ждать, спать, драться, мириться) — в игре хоста, которая двигает NPC; драка — с персонажем друга там. Передача (дать, продать, заплатить, вернуть, подлечить) делится пополам: половина NPC — в игре хоста, половина друга — в его игре, ровно на то, что прошло в первой половине. Экраны торговли и репутация остаются в игре друга: их кооп синхронизирует сам.
+
+Ограничения: спутник следует за персонажем хоста (за группой), а не за другом. Нужно, чтобы игра хоста была подключена к тому же компаньону и во всех играх стоял текущий FNVAI.dll (для драки с другом — ещё и API v2 форка коопа); иначе действия NPC для друга происходят только в его игре, и игра хоста может их отменить.
 
 ### Панель настроек
 

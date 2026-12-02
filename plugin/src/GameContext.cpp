@@ -555,24 +555,27 @@ namespace fnvai
 	{
 		// Actors in the high-process bucket within maxDistance of the player, with distances: the
 		// living ones, or with `dead` the bodies (the dead stay in the bucket while their cell is loaded).
-		std::vector<std::pair<float, TESObjectREFR*>> ActorsNearPlayer(float maxDistance, bool dead = false)
+		// `center`: around whom (the player if null), never counting the player or `center` itself.
+		std::vector<std::pair<float, TESObjectREFR*>> ActorsNearPlayer(float maxDistance, bool dead = false,
+			TESObjectREFR* center = nullptr)
 		{
 			std::vector<std::pair<float, TESObjectREFR*>> found;
 			PlayerCharacter* player = PlayerCharacter::GetSingleton();
 			if (!player)
 				return found;
+			TESObjectREFR* from = center ? center : player;
 			const auto& objects = g_processLists->objects;
 			const UInt32 end = (std::min<UInt32>)(g_processLists->endOffsets[0], objects.firstFreeEntry);
 			for (UInt32 i = g_processLists->beginOffsets[0]; i < end; ++i)
 			{
 				TESObjectREFR* ref = objects.data[i];
-				if (!ref || ref == player)
+				if (!ref || ref == player || ref == from)
 					continue;
 				if (ref->typeID != kFormType_Character && ref->typeID != kFormType_Creature)
 					continue;
 				if (EvaluateOn(g_getDead, ref) != dead)
 					continue;
-				const float distance = GetDistance3D(player, ref);
+				const float distance = GetDistance3D(from, ref);
 				if (distance <= maxDistance)
 					found.emplace_back(distance, ref);
 			}
@@ -586,12 +589,12 @@ namespace fnvai
 		}
 	}
 
-	std::vector<TESObjectREFR*> ActorsInCombat(float maxDistance)
+	std::vector<TESObjectREFR*> ActorsInCombat(float maxDistance, TESObjectREFR* center)
 	{
 		// Not filtered by combat target: GetCombatTarget doesn't always name the player even when
 		// they are the one being shot at, and a truce should calm the whole scene anyway.
 		std::vector<TESObjectREFR*> fighting;
-		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance))
+		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance, false, center))
 		{
 			if (EvaluateOn(g_isInCombat, ref))
 				fighting.push_back(ref);
@@ -650,10 +653,10 @@ namespace fnvai
 		return nullptr;
 	}
 
-	std::vector<TESObjectREFR*> ActorsAround(float maxDistance)
+	std::vector<TESObjectREFR*> ActorsAround(float maxDistance, TESObjectREFR* center)
 	{
 		std::vector<TESObjectREFR*> actors;
-		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance))
+		for (const auto& [distance, ref] : ActorsNearPlayer(maxDistance, false, center))
 			actors.push_back(ref);
 		return actors;
 	}

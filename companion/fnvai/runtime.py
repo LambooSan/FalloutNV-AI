@@ -23,6 +23,7 @@ from .memory import Memories
 from .model_loader import ModelLoader, server_root
 from .providers import INLINE, MOCK
 from .rumors import Rumors
+from .party import Errands, Floor
 from .speech import Player, Speech
 from .store import Store
 from .stress import Stresser
@@ -96,6 +97,8 @@ class Runtime:
         self.flags = flags or Flags()
         self.sessions: set = set()  # connected games; told when the config changes
         self.store: Store | None = None  # memories and rumours, cache/fnvai.db (None: in RAM only)
+        self.floor = Floor()  # who each NPC talks with, across every connected game (party.py)
+        self.errands = Errands()  # co-op: steps run in another player's game, waited for
         self._game: tuple | None = None  # (data_dir, send, game_audio) for a speech engine built later
         self._tasks: set[asyncio.Task] = set()
 

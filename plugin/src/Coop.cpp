@@ -4,6 +4,8 @@
 
 #include <windows.h>
 
+#include <cstddef>  // offsetof
+
 #include "PluginAPI.h"  // _MESSAGE
 
 #include <string>
@@ -12,8 +14,14 @@ namespace fnvai::coop
 {
 	namespace
 	{
+		constexpr std::uint32_t kNeeded = 1;  // the oldest co-op API FNVAI works with
 		bool g_loaded = false;
 		const NVCoopApi* g_api = nullptr;
+
+		bool HasPlayerRefs()
+		{
+			return g_api && g_api->version >= 2 && g_api->size >= offsetof(NVCoopApi, PlayerRefOf) + sizeof(void*);
+		}
 		json g_sent;  // what Changed() returned last
 
 		const char* RoleName(NVCoopRole role)
@@ -36,17 +44,18 @@ namespace fnvai::coop
 		g_loaded = dll != nullptr;
 		using GetApi = const NVCoopApi*(__cdecl*)(std::uint32_t);
 		auto get = dll ? reinterpret_cast<GetApi>(GetProcAddress(dll, "NVCoop_GetApi")) : nullptr;
-		g_api = get ? get(NVCOOP_API_VERSION) : nullptr;
-		// A newer co-op may have a bigger table; an older one must have at least what we call.
-		if (g_api && g_api->size < sizeof(NVCoopApi))
+		g_api = get ? get(kNeeded) : nullptr;
+		// Version 1's table at least; what later versions added is checked before each use (Has).
+		if (g_api && g_api->size < offsetof(NVCoopApi, PlayerRefOf))
 			g_api = nullptr;
 		if (!g_loaded)
 			_MESSAGE("co-op: New Vegas Co-op not loaded");
 		else if (g_api)
-			_MESSAGE("co-op: New Vegas Co-op loaded, API v%u", g_api->version);
+			_MESSAGE("co-op: New Vegas Co-op loaded, API v%u%s", g_api->version,
+				HasPlayerRefs() ? "" : " (no PlayerRefOf: an NPC can't turn on a friend from the host's game)");
 		else
 			_MESSAGE("co-op: New Vegas Co-op loaded without the API FNVAI needs (an official build, or older "
-				"than API v%u): NPCs are treated as in a single-player game", NVCOOP_API_VERSION);
+				"than API v%u): NPCs are treated as in a single-player game", kNeeded);
 	}
 
 	json State()
@@ -84,5 +93,10 @@ namespace fnvai::coop
 	std::uint32_t HostRefOf(std::uint32_t localRef)
 	{
 		return g_api ? g_api->HostRefOf(localRef) : localRef;
+	}
+
+	std::uint32_t PlayerRefOf(std::uint8_t id)
+	{
+		return HasPlayerRefs() ? g_api->PlayerRefOf(id) : 0;
 	}
 }

@@ -636,9 +636,11 @@ namespace
 		SaveBystanders();
 	}
 
-	bool StartDuel(TESObjectREFR* npc)
+	// `target`: whom they fight, the player unless a co-op friend's stand-in; bystanders are those around
+	// `center` (the player, or the NPC when it's a friend's fight run in the host's game).
+	bool StartDuel(TESObjectREFR* npc, TESObjectREFR* target = nullptr, TESObjectREFR* center = nullptr)
 	{
-		for (TESObjectREFR* actor : fnvai::ActorsAround(g_scanRadius))
+		for (TESObjectREFR* actor : fnvai::ActorsAround(g_scanRadius, center))
 		{
 			if (actor == npc || fnvai::IsPlayerTeammate(actor) || fnvai::InCombat(actor))
 				continue;  // already fighting: an earlier duel, or a fight of their own
@@ -651,7 +653,11 @@ namespace
 		if (std::find(g_duelists.begin(), g_duelists.end(), npc->refID) == g_duelists.end())
 			g_duelists.push_back(npc->refID);
 		g_duelStarted = GetTickCount64();
-		return Run("StartCombat player", npc);
+		if (!target)
+			return Run("StartCombat player", npc);
+		char line[48];
+		sprintf_s(line, "StartCombat %08X", target->refID);
+		return Run(line, npc);
 	}
 
 	// The fight is over once every duelist is dead, gone, or out of combat.
@@ -673,15 +679,21 @@ namespace
 
 	// Every action the companion sent gets exactly one result, in order, so it can tell the NPC
 	// what actually happened.
-	bool ReportAction(const fnvai::json& message, bool ok, const char* reason = "")
+	// `count`: how many items or caps actually changed hands, for a half of a co-op deal (below).
+	bool ReportAction(const fnvai::json& message, bool ok, const char* reason = "", int count = -1)
 	{
-		g_bridge.Send({
+		fnvai::json result = {
 			{"type", "action_result"},
 			{"ref_id", message.value("ref_id", 0u)},
 			{"action", message.value("action", "")},
 			{"ok", ok},
 			{"reason", reason},
-		});
+		};
+		if (message.contains("step_id"))
+			result["step_id"] = message["step_id"];  // co-op: the companion waits for this very step
+		if (count >= 0)
+			result["count"] = count;
+		g_bridge.Send(std::move(result));
 		return ok;
 	}
 
@@ -738,6 +750,100 @@ namespace
 		}
 	}
 
+	// --- Halves of a deal in co-op ------------------------------------------------------------------
+	// In a friend's co-op game the NPC lives in the host's game (its inventory too), while the friend's pack
+	// is in the friend's own. The companion splits a handover into the NPC's half, run in the host's game,
+	// and the player's half, run in the friend's, one after the other; each reports how much went through
+	// ("count") so the other half moves exactly that. Caps travel as "caps": true with "amount".
+	//
+	//   npc_hand     the NPC gives: "stash" = all of `count` (what they carry, the rest from the stash the
+	//                lore gives them), else only what they carry; none is `lacking` (the reason given)
+	//   npc_get      the NPC receives; armour or a weapon is put on, as with a gift ("equip")
+	//   player_hand  the player gives from the pack: never a key, a quest item or what they wear
+	//   player_get   the player receives ("silent": no "added" message)
+	//   player_eat   the player eats or drinks one: poured for them ("give") or from their pack
+	bool RunHalf(const fnvai::json& message, const std::string& action, TESObjectREFR* npc,
+		TESObjectREFR* player, TESForm* item, int count, int amount)
+	{
+		const bool caps = message.value("caps", false);
+		if (!caps && !fnvai::IsInventoryItem(item))
+			return ReportAction(message, false, "no_such_item");
+		const UInt32 formId = caps ? kCaps : item->refID;
+		const int wanted = caps ? amount : count;
+		if (wanted <= 0)
+			return ReportAction(message, false, "failed");
+		char line[64];
+		if (action == "npc_hand")
+		{
+			const int carried = (std::min)(wanted, fnvai::ItemCount(npc, formId));
+			const int given = message.value("stash", false) && !caps ? wanted : carried;
+			if (given <= 0)
+				return ReportAction(message, false, message.value("lacking", std::string("failed")).c_str());
+			if (carried > 0)
+			{
+				sprintf_s(line, "RemoveItem %08X %d", formId, carried);
+				if (!Run(line, npc))
+					return ReportAction(message, false, "failed");
+			}
+			return ReportAction(message, true, "", given);
+		}
+		if (action == "npc_get")
+		{
+			sprintf_s(line, "AddItem %08X %d", formId, wanted);
+			if (!Run(line, npc))
+				return ReportAction(message, false, "failed");
+			if (!caps && message.value("equip", false)
+				&& (item->typeID == kFormType_TESObjectARMO || item->typeID == kFormType_TESObjectWEAP))
+			{
+				sprintf_s(line, "EquipItem %08X", formId);
+				Run(line, npc);
+			}
+			return ReportAction(message, true, "", wanted);
+		}
+		if (action == "player_get")
+		{
+			sprintf_s(line, message.value("silent", false) ? "AddItem %08X %d 1" : "AddItem %08X %d", formId, wanted);
+			return ReportAction(message, Run(line, player), "", wanted);
+		}
+		if (action == "player_hand")
+		{
+			if (caps)
+			{
+				if (fnvai::ItemCount(player, kCaps) < wanted)
+					return ReportAction(message, false, "player_lacks_caps");
+				sprintf_s(line, "RemoveItem %08X %d", kCaps, wanted);
+				return ReportAction(message, Run(line, player), "", wanted);
+			}
+			if (item->typeID == kFormType_TESKey || item->IsQuestItem())
+				return ReportAction(message, false, "no_such_item");
+			const int worn = fnvai::WornCount(player, item);
+			const int handed = (std::min)(wanted, fnvai::ItemCount(player, formId) - worn);
+			if (handed <= 0)
+				return ReportAction(message, false, worn ? "player_wears_item" : "player_lacks_item");
+			sprintf_s(line, "RemoveItem %08X %d", formId, handed);
+			if (!Run(line, player))
+				return ReportAction(message, false, "failed");
+			if (worn && fnvai::WornCount(player, item) < worn)
+			{
+				sprintf_s(line, "EquipItem %08X 0 1", formId);  // RemoveItem may take the worn copy first
+				Run(line, player);
+			}
+			return ReportAction(message, true, "", handed);
+		}
+		// player_eat
+		if (caps || item->typeID != kFormType_AlchemyItem)
+			return ReportAction(message, false, "no_such_item");
+		if (message.value("give", false))
+		{
+			sprintf_s(line, message.value("silent", false) ? "AddItem %08X 1 1" : "AddItem %08X 1", formId);
+			Run(line, player);
+		}
+		else if (fnvai::ItemCount(player, formId) < 1)
+			return ReportAction(message, false, "npc_lacks_item");
+		sprintf_s(line, "EquipItem %08X", formId);
+		return ReportAction(message, Run(line, player), "", 1);
+	}
+
 	bool RunAction(const fnvai::json& message)
 	{
 		const std::string action = message.value("action", "");
@@ -748,6 +854,17 @@ namespace
 			return ReportAction(message, false, "npc_gone");
 		}
 		TESObjectREFR* player = PlayerCharacter::GetSingleton();
+		// Co-op, in the host's game for a friend: the scene is around the NPC (the friend may be far from the
+		// host), and "the player" in a fight or a truce is the friend's stand-in here.
+		TESObjectREFR* center = message.value("around_npc", false) ? npc : nullptr;
+		TESObjectREFR* friendHere = nullptr;
+		if (message.contains("target_player"))
+		{
+			const UInt32 standIn = fnvai::coop::PlayerRefOf(message.value("target_player", 0u) & 0xFF);
+			friendHere = standIn ? fnvai::LivingActor(standIn) : nullptr;
+			if (!friendHere && (action == "attack" || action == "make_peace"))
+				return ReportAction(message, false, "player_not_here");
+		}
 		const int amount = (std::max)(0, (std::min)(message.value("amount", 0), kMaxCaps));
 		const int count = (std::max)(1, (std::min)(message.value("count", 1), kMaxItemCount));
 		TESForm* item = fnvai::FormByKey(message.value("item", fnvai::json()));
@@ -799,12 +916,12 @@ namespace
 		{
 			// Everyone around who is fighting the player stands down, not just the speaker, and the
 			// alarm about the player is cleared so the town doesn't pick the fight up again.
-			std::vector<TESObjectREFR*> fighting = fnvai::ActorsInCombat(g_scanRadius);
+			std::vector<TESObjectREFR*> fighting = fnvai::ActorsInCombat(g_scanRadius, center);
 			if (std::find(fighting.begin(), fighting.end(), npc) == fighting.end())
 				fighting.push_back(npc);
 			for (TESObjectREFR* actor : fighting)
 				Run("StopCombat", actor);
-			Run("StopCombatAlarmOnActor", player);
+			Run("StopCombatAlarmOnActor", friendHere ? friendHere : player);
 			// Attacking or killing a faction member flags the whole faction against the player, and its
 			// members pick the fight up again on sight. The truce settles that too. (SetPCEnemyofFaction
 			// is left alone: quest scripts use it for story hostility, e.g. the Legion.)
@@ -836,7 +953,7 @@ namespace
 		else if (action == "attack")
 		{
 			Escort(npc->refID, 0);  // turned on the player: no longer leads anywhere
-			return ReportAction(message, StartDuel(npc));
+			return ReportAction(message, StartDuel(npc, friendHere, center));
 		}
 		else if (action == "vouch" || action == "forgive" || action == "denounce")
 		{
@@ -950,7 +1067,7 @@ namespace
 			// sits free also lifts the glass or takes a bite.
 			const UInt32 target = message.value("target", npc->refID);
 			TESObjectREFR* eater = target == kPlayerRef ? player : fnvai::LivingActor(target);
-			const std::vector<TESObjectREFR*> around = fnvai::ActorsAround(g_scanRadius);
+			const std::vector<TESObjectREFR*> around = fnvai::ActorsAround(g_scanRadius, center);
 			if (!eater || (eater != player && eater != npc && std::find(around.begin(), around.end(), eater) == around.end()))
 				return ReportAction(message, false, "npc_gone");
 			char line[64];
@@ -984,6 +1101,11 @@ namespace
 			if (ok && eater != player && fnvai::CanGesture(eater))
 				PlayIdle(eater, message.value("idle", "drink") == "eat" ? kEatIdle : kDrinkIdle);
 			return ReportAction(message, ok);
+		}
+		else if (action == "npc_hand" || action == "npc_get" || action == "player_hand" || action == "player_get"
+			|| action == "player_eat")
+		{
+			return RunHalf(message, action, npc, player, item, count, amount);
 		}
 		_WARNING("unknown action '%s'", action.c_str());
 		return ReportAction(message, false, "unknown_action");

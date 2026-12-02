@@ -171,6 +171,7 @@ class GamePlayer:
     files in the cache; the plugin reads each one the moment it's announced."""
 
     SLOTS = 32
+    in_game = True  # the game starts the NPC's gestures itself when a clip starts
 
     def __init__(self, folder: Path | None, send: Callable[[dict], Awaitable[None]], volume: float = 1.0):
         """`folder` None: the game is on another computer (fnvai relay), so each clip travels in the
@@ -412,7 +413,7 @@ class Speech:
         text = await asyncio.to_thread(self.stressed, text, language)
         # In-game playback starts the NPC's gestures itself, exactly when the clip starts.
         on_start = None
-        if "ref_id" in npc and not isinstance(player, GamePlayer):
+        if "ref_id" in npc and not getattr(player, "in_game", False):
             on_start = self._speaking_callback(npc["ref_id"])
         def play(clips: list[np.ndarray]) -> None:
             for clip in clips:
