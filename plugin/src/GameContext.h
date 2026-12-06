@@ -86,6 +86,12 @@ namespace fnvai
 	json NearbyActors(float maxDistance, UInt32 maxCount);
 	// Dead actors near the player, closest first: ref_id, name, kind ("npc"/"creature"), distance.
 	json NearbyBodies(float maxDistance, UInt32 maxCount);
+	// Places an NPC could lead the player to, closest first: doors (named after where they lead: "Atomic
+	// Wrangler") and map markers in the player's cell and the cells around it. ref_id, name, kind
+	// ("door"/"marker"), distance. One entry per name: the nearest.
+	json NearbyPlaces(float maxDistance, UInt32 maxCount);
+	// A place from NearbyPlaces by its ref ID (it may be in a cell not loaded), or null.
+	TESObjectREFR* PlaceRef(UInt32 refId);
 
 	// A living NPC or creature reference by its ref ID, or null.
 	TESObjectREFR* LivingActor(UInt32 refId);

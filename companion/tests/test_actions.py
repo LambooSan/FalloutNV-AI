@@ -68,7 +68,8 @@ class FakePicker:
         self.offered = []
 
     async def pick(self, npc, player_name, conversation, actions, goods=None, custom=None, carried=None,
-                   attackers=None, alone=False, returnable=None, player_female=None, kit=None, patients=None):
+                   attackers=None, alone=False, returnable=None, player_female=None, kit=None, patients=None,
+                   state=None, places=None):
         self.offered.append(actions)
         self.attackers = attackers
         return Decision(self.choices.pop(0))
@@ -119,6 +120,33 @@ async def test_a_talk_nobody_else_heard_makes_a_rumour_only_if_the_npc_would_tel
     await picker.pick({"name": "Аврелий"}, "Курьер", ["Аврелий: Ты умрёшь."], ["none"])
     assert "Nobody but Курьер and Аврелий heard this" in seen[0]
     assert "Nobody but" not in seen[1]
+
+
+async def test_the_picker_is_told_the_npc_travels_with_the_player():
+    """From the game: Mrs Weathers, escorted to the Mormon Fort, said "goodbye, go with God, we'll go to
+    Julie Farkas as you said" and kept following; a companion's "goodbye, Mormon Fort!" on the way out
+    read as leaving the player. The lines alone don't say who is with the player."""
+    seen = []
+
+    class Endpoint:
+        tag = ""
+
+        async def create(self, messages, *args):
+            seen.append(messages[0]["content"])
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content='{"actions": [{"action": "none"}], "rumor": ""}'))], usage=None)
+
+    picker = ActionPicker.__new__(ActionPicker)
+    picker._rotation = SimpleNamespace(run=lambda role, ask: ask(Endpoint()))
+    actions = Actions(picker)
+    weathers = {"ref_id": 7, "name": "Миссис Уэзерс"}
+    actions.following.add(7)
+    await actions.decide(weathers, False, [], "Курьер", ["Миссис Уэзерс: Прощай, иди с богом."])
+    assert "Right now Миссис Уэзерс is travelling with Курьер" in seen[0]
+    assert "goodbye to Курьер" in seen[0]  # the stop action: parting with a goodbye counts
+    actions.following.clear()
+    await actions.decide(weathers, False, [], "Курьер", ["Миссис Уэзерс: Привет."])
+    assert "Right now" not in seen[1]
 
 
 async def test_following_and_staying_state():
@@ -227,6 +255,16 @@ def test_only_what_was_named_can_be_handed_over_and_eaten():
     radio = carried_items(inventory, "Возьми радиоприёмник")
     assert parse_choices(f'{{"actions": [{one("eat_item", "Сломанный радиоприёмник")}]}}', offered,
                          carried=radio) == []  # not food
+
+
+def test_a_word_that_only_starts_like_an_item_names_nothing():
+    """Sunny's "спокойно поспать" handed her Steady ("Спок") when the player's "ИРП" was heard as "РП"."""
+    from fnvai.actions import carried_items
+
+    inventory = [{"key": {"mod": "FalloutNV.esm", "id": 1}, "name": "Спок", "count": 2, "kind": "aid"}]
+    assert carried_items(inventory, "Тогда уж точно можно будет спокойно поспать.") == []
+    assert [g.name for g in carried_items(inventory, "Держи спок")] == ["Спок"]
+    assert [g.name for g in carried_items(inventory, "Поделись со мной споком")] == ["Спок"]
 
 
 def test_eating_needs_the_hand_over_in_the_same_go():

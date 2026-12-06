@@ -99,12 +99,14 @@ class Surroundings:
     """Who is around right now, so NPCs don't talk about the dead or the departed as if they stood here."""
     present: frozenset[int]                          # ref IDs of the living actors nearby
     bodies: tuple[dict, ...] = ()                     # dead actors nearby (ref_id, name, kind)
+    places: tuple[str, ...] = ()                      # doors and landmarks around, an NPC could lead to
 
     @classmethod
     def of(cls, message: dict) -> "Surroundings":
         actors = [message.get("npc") or {}] + (message.get("nearby") or [])
         return cls(frozenset(a["ref_id"] for a in actors if a.get("ref_id")),
-                   tuple(b for b in message.get("bodies") or [] if b.get("ref_id")))
+                   tuple(b for b in message.get("bodies") or [] if b.get("ref_id")),
+                   tuple(p["name"] for p in message.get("places") or [] if p.get("name")))
 
 
 def _counted(names: list[str]) -> list[str]:
@@ -291,8 +293,9 @@ class Dialogue:
                     if heard not in rumors:
                         rumors.append(heard)
             rumors = rumors[:self.rumors.config.max_known * 2 if (player or {}).get("fellows") else None]
-        bodies, died, gone = [], [], []
+        bodies, died, gone, places = [], [], [], []
         if around is not None:
+            places = list(around.places)
             bodies = _counted([b.get("name") or "someone" for b in around.bodies])
             died, gone = self._absent(npc, around)
         along = []
@@ -300,7 +303,7 @@ class Dialogue:
             along = self.lore.quests_seen(npc, self.memory.quest_news(npc["ref_id"]), quests or {})
         return build_system_prompt(npc, player, language, context, others, sight, fighting, rumors,
                                    bodies, died, gone, self.memory.gists(npc["ref_id"]), along,
-                                   self._own_words(npc, quests, said))
+                                   self._own_words(npc, quests, said), places)
 
     async def reply(self, npc: dict, player: dict | None, text: str, language: str,
                     quests: QuestStates | None = None, audience: list[dict] | None = None,

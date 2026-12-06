@@ -33,9 +33,15 @@ DESCRIPTIONS = {
             "Only about you yourself: inviting {player} to sit down or stay (\"присаживайся\") is none.",
     "sleep": "Lie down in a bed right here and go to sleep, now: you just agreed to turn in or take a nap. "
              "You sleep until {player} wakes you or tells you to come along.",
-    "stop": "Go back to your own business and routine: you stop following or waiting for {player}, "
-            "or you are leaving them. Also when {player} tells you to stop following, go away or stay "
-            "behind for good, and you go along with it (\"okay\", \"as you say\"), even unhappily.",
+    "lead": "Walk ahead and lead {player} to a place or a person from the list below (set target): you just "
+            "agreed to show them the way there, now (\"come on, it's this way\", \"follow me\"). You go first and "
+            "wait if they fall behind. Not for telling the way in words, and not for a place not on the list.",
+    "stop": "Go back to your own business and routine: you stop following or waiting for {player} (you "
+            "are with them now), or you are leaving them. Also when {player} tells you to stop following, "
+            "go away or stay behind for good, says goodbye and goes on without you, or leaves you in someone "
+            "else's care, and you go along with it (\"okay\", \"as you say\", a goodbye, \"we'll go to her, "
+            "as you said\"), even unhappily. A goodbye to {player} after protesting counts: you are parting "
+            "ways. Not a goodbye to someone or somewhere else while you go on with {player} (\"let's go\").",
     "attack": "You yourself open fire on {player}, now. Only if you feel seriously threatened, are hostile to "
               "{player}, or were provoked past your limit. Never for urging {player} to fight or kill someone "
               "else, siding with {player}, or anger at a third person (\"kill that bastard!\"): that is none.",
@@ -103,7 +109,7 @@ _SYSTEM = (
     "to keep this to themselves and is the kind who keeps their word; \"kept_all\" if that promise covers "
     "everything between them so far, not just these lines (\"don't tell anyone about us\", \"not a word about "
     "yesterday\"); \"leaked\" if {npc} promised but is a gossip, or doesn't mean it, and will talk anyway; "
-    "otherwise \"none\" (no promise of silence was made).\n\n{fight}Actions:\n{actions}{goods}"
+    "otherwise \"none\" (no promise of silence was made).\n\n{state}{fight}Actions:\n{actions}{goods}"
 )
 SECRETS = ("none", "kept", "kept_all", "leaked")
 # A talk with no one else around only gets out if the NPC tells it: in the area nobody overheard it.
@@ -114,6 +120,10 @@ _ALONE = (" Nobody but {player} and {npc} heard this. Write a rumor only if {npc
 # at the player about a soldier already shooting them read as the officer turning on the player.
 _FIGHT = ("Right now {attackers} {verb} attacking {player}; {npc} is not part of that fight. When {npc} curses "
           "{attackers} or tells {player} to fight back, that is not attack.\n\n")
+# The lines alone don't show it: a companion's "goodbye, Mormon Fort!" on the way out read as leaving the
+# player, and a rescued family's "goodbye, go with God" as nothing at all.
+_STATE = {"following": "Right now {npc} is travelling with {player}, following them.\n\n",
+          "staying": "Right now {npc} is waiting where {player} left them.\n\n"}
 MAX_ACTIONS = 3
 
 
@@ -130,7 +140,7 @@ class Choice:
         if self.item:
             parts.append(f"{self.item.name} x{self.count}")
         if self.target:
-            parts.append(f"on {self.target}")
+            parts.append(f"{'to' if self.action == 'lead' else 'on'} {self.target}")
         if self.amount:
             parts.append(f"{self.amount} caps")
         return " ".join(parts)
@@ -149,7 +159,8 @@ class Decision:
 def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Good] | None = None,
                       fight: bool = False, staying: bool = False, spoken: set[str] | None = None,
                       custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
-                      returnable: list[Good] | None = None, kit: list[Good] | None = None) -> list[str]:
+                      returnable: list[Good] | None = None, kit: list[Good] | None = None,
+                      places: list[str] | None = None) -> list[str]:
     """`fight`: the NPC or someone around is fighting the player right now. `following` / `staying`:
     the NPC is travelling with the player / waiting where the player left them. `spoken`: reputation
     actions this NPC already took. `custom`: the lore's own actions this NPC offers. `carried`: what the
@@ -162,6 +173,8 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
         actions.append("stay")
     if following or staying:
         actions.append("stop")
+    if places and not fight and npc.get("kind", "npc") == "npc" and not npc.get("sleeping"):
+        actions.append("lead")
     if not fight and npc.get("kind", "npc") == "npc" and not npc.get("sleeping"):
         actions.append("sleep")
     if fight or standing.grudges(npc) & {"attacked", "murdered"}:
@@ -216,8 +229,16 @@ def _said(stem: str, words: list[str]) -> bool:
     return any(_is(word, stem) for word in words)
 
 
+# What may follow an item word's stem in speech: case and number endings ("спок-а", "броне-й", "ИРП-ы").
+# Anything else is another word that only starts the same: "спокойно" is not Steady ("Спок").
+_ITEM_TAILS = frozenset(("", "а", "я", "о", "е", "ё", "ы", "и", "у", "ю", "ь", "й", "ом", "ем", "ём", "ой", "ей",
+                         "ёй", "ою", "ею", "ам", "ям", "ах", "ях", "ами", "ями", "ов", "ев", "ёв", "ая", "яя", "ое",
+                         "ее", "ый", "ий", "ые", "ие", "ую", "юю", "ых", "их", "ым", "им", "ого", "его", "ому",
+                         "ему", "ыми", "ими", "s", "es", "'s"))
+
+
 def _is(word: str, stem: str) -> bool:
-    return word.startswith(stem) and len(word) - len(stem) <= 4
+    return word.startswith(stem) and word[len(stem):] in _ITEM_TAILS
 
 
 _ADJECTIVE_ENDINGS = ("ая", "яя", "ое", "ее", "ый", "ий", "ой", "ые", "ие", "ую", "юю", "ых", "их", "ым", "им",
@@ -344,7 +365,7 @@ def parse_secret(text: str) -> str:
 def parse_choices(text: str, actions: list[str], goods: list[Good] | None = None,
                   custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
                   returnable: list[Good] | None = None, kit: list[Good] | None = None,
-                  patients: list[str] | None = None) -> list[Choice]:
+                  patients: list[str] | None = None, places: list[str] | None = None) -> list[Choice]:
     """Validates the model's JSON against what is on offer; anything doubtful is dropped.
     Tolerates servers that ignore the schema and wrap JSON in prose or code fences."""
     match = re.search(r"\{.*\}", text, re.DOTALL)
@@ -356,7 +377,7 @@ def parse_choices(text: str, actions: list[str], goods: list[Good] | None = None
     choices = []
     for item in items[:MAX_ACTIONS]:
         choice = parse_choice(item if isinstance(item, dict) else {}, actions, goods, custom, carried, returnable,
-                              kit, patients)
+                              kit, patients, places)
         if choice.action in ("eat_item", "drink_item") and not any(
                 c.action == "take_item" and c.item == choice.item for c in choices):
             continue  # only what was just handed over, in this same go
@@ -372,10 +393,13 @@ def parse_choices(text: str, actions: list[str], goods: list[Good] | None = None
 def parse_choice(data: dict, actions: list[str], goods: list[Good] | None = None,
                  custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
                  returnable: list[Good] | None = None, kit: list[Good] | None = None,
-                 patients: list[str] | None = None) -> Choice:
+                 patients: list[str] | None = None, places: list[str] | None = None) -> Choice:
     """One action from its JSON object; anything doubtful becomes "none". `patients`: who treat may go to,
-    the player first."""
+    the player first. `places`: where lead may go."""
     action = data.get("action") if data.get("action") in actions else "none"
+    if action == "lead":
+        target = data.get("target")
+        return Choice("lead", target=target) if target in (places or []) else NOTHING
     if action == "treat":
         item = next((k for k in kit or [] if k.edid == data.get("item")), None)
         patients = patients or []
@@ -428,9 +452,10 @@ class ActionPicker:
                    carried: list[Good] | None = None, attackers: list[str] | None = None,
                    alone: bool = False, returnable: list[Good] | None = None,
                    player_female: bool | None = None, kit: list[Good] | None = None,
-                   patients: list[str] | None = None) -> Decision:
+                   patients: list[str] | None = None, state: str | None = None,
+                   places: list[str] | None = None) -> Decision:
         """`attackers`: others around who are fighting the player right now (not this NPC). `alone`: nobody
-        else heard the exchange."""
+        else heard the exchange. `state`: "following" / "staying" (with the player), or None."""
         name = npc.get("name") or "the NPC"
         own = {a.id: a for a in custom or []}
 
@@ -457,13 +482,16 @@ class ActionPicker:
             goods_text += (f"\n\nWhat {name} carries to patch someone up with (set item to the exact name for "
                            f"treat):\n" + "\n".join(f"- {k.edid} x{k.max_count}" for k in kit)
                            + "\nWho can get it (set target for treat): " + ", ".join(patients or []))
+        if places and "lead" in actions:
+            goods_text += (f"\n\nPlaces and people nearby {name} can lead {player_name} to (set target for lead; the "
+                           f"one they agreed on):\n" + "\n".join(f"- {p}" for p in places))
         # Count is a string from a fixed list: with grammar-constrained decoding (llama.cpp) an integer
         # "2" kept running on into "20" or "2000000000000000". A closing quote ends it naturally.
         most = max([g.max_count for g in [*(goods or []), *(carried or []), *(returnable or [])]] + [1])
         one = {"type": "object", "additionalProperties": False,
                "required": ["action", "item", "count", "amount", "target"],
                "properties": {"action": {"type": "string", "enum": actions},
-                              "target": {"type": "string", "enum": list(dict.fromkeys([*(patients or []), "none"]))},
+                              "target": {"type": "string", "enum": list(dict.fromkeys([*(patients or []), *(places or []), "none"]))},
                               "item": {"type": "string", "enum": list(dict.fromkeys(
                                   [g.edid for g in goods or []] + [d.edid for a in own.values() for d in a.drinks]
                                   + [c.edid for c in carried or []] + [r.edid for r in returnable or []]
@@ -484,6 +512,7 @@ class ActionPicker:
             {"role": "system", "content": _SYSTEM.format(
                 npc=name, player=player_name, actions=listing, goods=goods_text, fight=fight_text,
                 genders=_genders(npc, name, player_female, player_name),
+                state=_STATE.get(state or "", "").format(npc=name, player=player_name),
                 alone=_ALONE.format(npc=name, player=player_name) if alone else "")},
             {"role": "user", "content": "\n".join(conversation)},
         ]
@@ -495,7 +524,7 @@ class ActionPicker:
             return response.choices[0].message.content or ""
 
         content = await self._rotation.run("actions", ask)
-        return Decision(parse_choices(content, actions, goods, custom, carried, returnable, kit, patients),
+        return Decision(parse_choices(content, actions, goods, custom, carried, returnable, kit, patients, places),
                         parse_rumor(content), parse_secret(content))
 
 
@@ -623,7 +652,7 @@ class Actions:
         """The game couldn't do it (a follow, stay or sleep): they still do what they did before."""
         if action == "sleep":
             self.asleep.pop(ref, None)
-        if action in ("follow", "stay", "sleep", "stop", "attack") and ref in self._before:
+        if action in ("follow", "lead", "stay", "sleep", "stop", "attack") and ref in self._before:
             following, staying = self._before.pop(ref)
             (self.following.add if following else self.following.discard)(ref)
             (self.staying.add if staying else self.staying.discard)(ref)
@@ -640,7 +669,7 @@ class Actions:
                      custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
                      attackers: list[str] | None = None, alone: bool = False,
                      player_female: bool | None = None, party: list[str] | None = None,
-                     only: set[str] | None = None) -> Decision:
+                     only: set[str] | None = None, places: list[str] | None = None) -> Decision:
         """`party`: names of others travelling with the player nearby (a dog too), whom treat may go to.
         `only`: the actions that fit what the NPC brought up themselves (besides "none")."""
         ref = npc["ref_id"]
@@ -652,7 +681,7 @@ class Actions:
         returnable = self.returnable(ref)
         kit = companion_kit(npc) if ref in self.following or condition.travels_with_player(npc) else []
         actions = available_actions(npc, merchant, ref in self.following, goods, fight, ref in self.staying,
-                                    self.spoken.get(ref), custom, carried, returnable, kit)
+                                    self.spoken.get(ref), custom, carried, returnable, kit, places)
         if only is not None:
             actions = [a for a in actions if a == "none" or a in only]
             if actions == ["none"]:
@@ -661,7 +690,8 @@ class Actions:
         decision = await self._picker.pick(npc, player_name, conversation, actions, goods, custom, carried,
                                            attackers=attackers, alone=alone, returnable=returnable,
                                            player_female=player_female, kit=kit,
-                                           patients=[player_name, YOURSELF, *(party or [])] if kit else None)
+                                           patients=[player_name, YOURSELF, *(party or [])] if kit else None,
+                                           state=self.state(ref), places=places)
         asking = [c for c in decision.choices if _asks_first(c, conversation, player_name, npc)]
         # A deal still asked about makes no rumour of a deal done either.
         rumor = "" if asking else decision.rumor
@@ -670,9 +700,9 @@ class Actions:
                              and not _caps_unasked(c, conversation, player_name, npc)], rumor,
                         decision.secret)
         for choice in decision.choices:
-            if choice.action in ("follow", "stay", "sleep", "stop", "attack"):
+            if choice.action in ("follow", "lead", "stay", "sleep", "stop", "attack"):
                 self._before[ref] = (ref in self.following, ref in self.staying)
-            if choice.action == "follow":
+            if choice.action in ("follow", "lead"):
                 self.following.add(ref)
                 self.staying.discard(ref)
             elif choice.action in ("stay", "sleep"):  # asleep in a bed here: waits here too, in a way

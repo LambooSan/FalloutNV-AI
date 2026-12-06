@@ -1,0 +1,112 @@
+# Written by the settings panel. Every option is explained in config.example.yaml.
+# Roles under models: inherit models.default and override only what they set.
+
+language: auto
+history_turns: 10
+actions_enabled: true
+model_preset: ''
+server:
+  host: 127.0.0.1
+  port: 8765
+  token: ''
+  data_dir: ''
+web:
+  enabled: true
+  host: 127.0.0.1
+  port: 8766
+  open_browser: false
+  language: auto
+providers:
+  server:
+    name: MacStudio
+    base_url: http://10.11.18.13:11434/v1
+    api_key_env: ''
+    autoload: true
+    context_length: 8192
+    unload_other_models: true
+models:
+  default:
+    provider: server
+    model: gemma4:26b
+    temperature: 0.8
+    max_tokens: 200
+    timeout_seconds: 60
+    reasoning_effort: none
+    rotation: []
+  dialogue:
+    model: gemma4:26b
+  actions:
+    provider: server
+    model: gemma4:12b-it-qat
+  lore:
+    provider: server
+    model: orcarouter/Qwen3.8-27B-Uncensored:mlx-4bit
+  vision:
+    model: gemma4:12b-it-qat
+voice:
+  enabled: true
+  input_device: ''
+  stt_model: large-v3-turbo
+  stt_device: cuda
+  stt_compute_type: int8_float16
+  loud_db: 24
+tts:
+  enabled: true
+  engine: qwen
+  accept_coqui_license: true
+  device: cuda
+  temperature: 0.4
+  output: game
+  output_device: ''
+  volume: 1
+  stress: auto
+  stress_model: false
+  xtts_server: {}
+  qwen:
+    whisper_device: cuda
+    device: cuda
+    temperature: 1
+    whisper_model: large-v3
+    backend: auto
+  qwen_server: {}
+  silero: {}
+  edge: {}
+  openai_compatible: {}
+  elevenlabs: {}
+vision:
+  enabled: true
+  max_width: 1280
+  timeout_seconds: 20
+  wait_seconds: 4
+conversation:
+  hearing_radius: 1000
+  close_radius: 250
+  talk_radius: 700
+  interjections: true
+  keep_partner_seconds: 90
+  npc_exchanges: 3
+initiative:
+  enabled: true
+  radius: 500
+  cooldown_seconds: 90
+  npc_cooldown_minutes: 15
+  quiet_seconds: 20
+  return_hours: 24
+  strangers: true
+memory:
+  keep: true
+  summarize: true
+  max_gists: 10
+rumors:
+  enabled: true
+  spread_hours: 2
+  private_spread_hours: 12
+  forget_days: 7
+  max_known: 4
+  deed_kills: 3
+  deed_hours: 24
+  max_kept: 300
+game_lines:
+  style: 4
+  now: 2
+  about: 3

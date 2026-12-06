@@ -122,7 +122,7 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
                         rumors: list[str] | None = None, bodies: list[str] | None = None,
                         died: list[str] | None = None, gone: list[str] | None = None,
                         memories: list[str] | None = None, along: list[str] | None = None,
-                        own_words: dict | None = None) -> str:
+                        own_words: dict | None = None, places: list[str] | None = None) -> str:
     """`fighting`: others within earshot who are attacking the player right now. `rumors`: what this
     NPC has heard from others. `bodies`: the dead lying nearby; `died` / `gone`: people this NPC
     talked with or overheard earlier who are now among them / no longer around. `memories`: the gist
@@ -210,7 +210,7 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         battle.append(f"{', '.join(fighting)} {'is' if len(fighting) == 1 else 'are'} attacking "
                       f"{player_name} right now.")
     doing = {
-        "following": f"You are travelling with {player_name}, following them.",
+        "following": f"You are travelling with {player_name}, following them: they lead, you walk behind.",
         "staying": f"You agreed to stay here and wait for {player_name}.",
     }.get(npc.get("with_player") or "", "")
     # Coming along is the NPC's own call: asked "you'll follow me", Barton Thorn did, though his whole scheme
@@ -255,13 +255,16 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         trade = [f"{g.name}: up to {g.max_count}, " + (f"{g.price} caps each" if g.price else "only as a gift")
                  for g in context.goods]
         if "caps" in npc:
-            trade.append(f"You have {npc['caps']} caps.")
+            trade.append(f"You have {npc['caps']} caps: you can't hand over more than that. Promising more is a lie "
+                         "(only if lying is in your character), and you don't hand anything over on a promise you "
+                         "can't keep.")
         if player and "caps" in player:
             trade.append(f"{player_name} has {player['caps']} caps.")
+        # A quoted English example ("deal, here you go") came back word for word in a Russian reply.
         lines += ["", "## What you can hand over", *(f"- {t}" for t in trade),
-                  "When you agree to a deal, say so plainly (\"deal, here you go\"): the hand-over really "
-                  "happens in the game. Don't promise things that are not on this list, and don't ask "
-                  "for more caps than the other person has."]
+                  "When you agree to a deal, say so plainly, in your own words and your own language: the "
+                  "hand-over really happens in the game. Don't promise things that are not on this list, and "
+                  "don't ask for more caps than the other person has."]
     lines += _section("What you know about this area", context.region_facts)
     lines += _section("What everyone in the Mojave knows", context.world_facts)
     lines += _section(f"Names in {language_name(language)}",
@@ -282,6 +285,13 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         "trade, hand over caps or the goods listed below, speak well or badly of them to your people. You can't "
         "leave to fetch help or other people mid-conversation, so don't say you will; if pushed past your limit, "
         "fight or refuse instead.",
+        (f"You can walk ahead and lead {player_name} only to these places nearby, or to someone standing here: "
+         f"{', '.join(places)}. If you agree to, say so and set off. Anywhere else you can't lead them: tell them "
+         "the way in words (and offer to come along behind them), or refuse; never \"follow me\" then."
+         if places else
+         f"You can't walk ahead and lead {player_name} anywhere from here, except to someone standing here: "
+         "asked to show the way elsewhere, tell them where to go in words (and offer to come along behind "
+         "them), or refuse; never \"follow me\" then."),
     ]
     if context.bio:
         lines.append("Stick to what you know above. If asked about something you don't know, say so in character.")

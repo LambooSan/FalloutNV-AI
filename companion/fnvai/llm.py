@@ -169,16 +169,27 @@ class OpenAICompatibleModel:
         started = time.perf_counter()
         response = await endpoint.create(messages, endpoint.config.temperature, endpoint.config.max_tokens)
         log_timing("reply" + endpoint.tag, started, response)
-        choice = response.choices[0]
-        text = (choice.message.content or "").strip()
-        if not text:
-            details = getattr(response.usage, "completion_tokens_details", None)
-            if getattr(details, "reasoning_tokens", 0):
-                raise ModelError(
-                    f"the model spent its whole budget on hidden reasoning (finish_reason={choice.finish_reason}); "
-                    "set llm.reasoning_effort: none in config.yaml")
-            raise ModelError(f"the model returned an empty reply (finish_reason={choice.finish_reason})")
-        return text
+        return reply_text(response, "llm.reasoning_effort")
+
+
+def reply_text(response, setting: str) -> str:
+    """The reply's words. Nothing at all is an error that says why: a thinking model (Ollama's qwen3-vl
+    among them) can spend the whole token budget on reasoning it doesn't show. Ollama doesn't count those
+    tokens, so running out of budget with nothing written counts as that too. `setting`: the config key
+    that turns the reasoning off for this caller."""
+    choice = response.choices[0]
+    text = (choice.message.content or "").strip()
+    # Ollama and LM Studio hand the hidden reasoning back beside the reply: cut off while thinking, a model
+    # leaves a stub ("A") that would pass for a reply.
+    thought = getattr(choice.message, "reasoning", None) or getattr(choice.message, "reasoning_content", None)
+    if not text or (thought and choice.finish_reason == "length"):
+        details = getattr(response.usage, "completion_tokens_details", None)
+        if getattr(details, "reasoning_tokens", 0) or choice.finish_reason == "length":
+            raise ModelError(
+                f"the model spent its whole budget on hidden reasoning (finish_reason={choice.finish_reason}); "
+                f"set {setting}: none in config.yaml, or pick a model that doesn't think")
+        raise ModelError(f"the model returned an empty reply (finish_reason={choice.finish_reason})")
+    return text
 
 
 class MockModel:

@@ -344,6 +344,7 @@ class Speech:
         build = library.single if self.single_reference else library.reference
         reference = build(voice)
         if reference is None and voice != FALLBACK_VOICES[female]:
+            log.info("voice %s has no usable lines in the game's files: %s stands in", voice, FALLBACK_VOICES[female])
             reference = build(FALLBACK_VOICES[female])
         return reference
 
@@ -402,6 +403,12 @@ class Speech:
                         self.error or "the game's voice files are not known yet")
             return
         voice_type, female = self.voice_for(npc, index), bool(npc.get("female"))
+        # Which voice each line goes out in: a voice that seems to jump is told apart from here, the model
+        # (one voice type, one reference clip) or the input (another voice type, or the stand-in).
+        known = index.get(npc.get("voice_key"))
+        log.info("voice of %s: %s%s", npc.get("name"), voice_type,
+                 "" if known and known.type == "VTYP" else
+                 f" (stand-in: the game gave {'no voice' if not npc.get('voice_key') else npc.get('voice_key')})")
         reference = None
         if getattr(self._engine, "clones", True):
             reference = await self._reference(voice_type, female)

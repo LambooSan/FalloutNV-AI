@@ -266,6 +266,10 @@ QWEN_LANGUAGES = {"ru": "Russian", "en": "English", "de": "German", "fr": "Frenc
 QWEN_INSTALL = "qwen: install it with  .venv\\Scripts\\python -m pip install faster-qwen3-tts"
 
 
+_GUARD_SECONDS = 3.0  # how much of a reply's opening QwenEngine's guard hears before it plays
+_GUARD_LEAST = 1.5    # less than this tells too little of a voice to judge it
+
+
 class QwenEngine(_HearsReferences):
     """Qwen3-TTS inside the companion. Two ways to run it:
 
@@ -286,13 +290,23 @@ class QwenEngine(_HearsReferences):
     def __init__(self, model: str = "Qwen/Qwen3-TTS-12Hz-1.7B-Base", device: str = "cuda", dtype: str = "",
                  attention: str = "", whisper_model: str = "small", whisper_device: str = "cpu",
                  temperature: float | None = 0.7, top_p: float | None = None, max_new_tokens: int = 2048,
-                 backend: str = "auto"):
+                 backend: str = "auto", clone: str = "icl", guard: float = 0.965):
         """`dtype`: "" picks bfloat16 on the GPU, float32 on the CPU. `attention`: "" lets transformers
         choose (sdpa); flash_attention_2 saves VRAM if flash-attn is installed (hard to build on Windows).
         `temperature`: sampling; the model's own 0.9 wanders off the voice more (None keeps it). `top_p`:
         None keeps the model's default. `backend`: auto (faster when it is installed and the device is
-        cuda), faster or plain."""
+        cuda), faster or plain. `clone`: icl continues the reference clip itself, so a reply keeps the
+        game actor's manner; xvec copies only the timbre (the speaker embedding) and reads flat, like a
+        puppet. icl can let a reply's opening run off: an excited first sentence came out half an octave
+        high and not quite the same voice. `guard` catches that: the first seconds must sound this much
+        like the reference (speaker-embedding cosine; the same voice scores 0.97-0.99, the run-off
+        openings 0.95), or the reply is drawn again, and at last read in xvec. 0 turns it off."""
         super().__init__(whisper_model, whisper_device)
+        if clone not in ("xvec", "icl"):
+            raise ValueError(f"tts.qwen.clone: xvec or icl, not {clone!r}")
+        self._xvec = clone == "xvec"
+        self._guard = guard
+        self._voiceprints: dict[Path, np.ndarray] = {}  # each reference's speaker embedding, for the guard
         if backend not in ("auto", "faster", "plain"):
             raise ValueError(f"tts.qwen.backend: auto, faster or plain, not {backend!r}")
         self._model_name = model
@@ -381,39 +395,93 @@ class QwenEngine(_HearsReferences):
 
     def forget(self, reference: Path) -> None:
         with self._lock:
-            self._prompts.pop(reference, None)
+            self._prompts.pop((reference, False), None)
+            self._prompts.pop((reference, True), None)
+            self._voiceprints.pop(reference, None)
 
-    def _prompt(self, reference: Path):
-        # Building the clone prompt encodes the clip; each voice type does it once.
-        if reference not in self._prompts:
-            self._prompts[reference] = self._model.create_voice_clone_prompt(
-                ref_audio=str(reference.resolve()), ref_text=self.words(reference), x_vector_only_mode=False)
-        return self._prompts[reference]
+    def _prompt(self, reference: Path, xvec: bool):
+        # Building the clone prompt encodes the clip; each voice type does it once (per way of cloning).
+        if (reference, xvec) not in self._prompts:
+            self._prompts[(reference, xvec)] = self._model.create_voice_clone_prompt(
+                ref_audio=str(reference.resolve()), ref_text=self._ref_text(reference, xvec),
+                x_vector_only_mode=xvec)
+        return self._prompts[(reference, xvec)]
+
+    def _ref_text(self, reference: Path, xvec: bool) -> str:
+        # Only icl needs the clip's words; xvec doesn't hear them, so no Whisper for it.
+        return "" if xvec else self.words(reference)
+
+    def _tries(self) -> list[tuple[int, bool]]:
+        """(draw, xvec) for each go at a reply: with the guard, icl twice and then xvec."""
+        if self._xvec:
+            return [(0, True)]
+        if self._guard <= 0:
+            return [(0, False)]
+        return [(0, False), (1, False), (0, True)]
+
+    def _generate(self, text: str, voice: Voice, language: str, xvec: bool, streaming: bool):
+        options = {"text": text.strip(), "language": self.language(language), **self._generation}
+        if self.faster:
+            # It keeps each clip's prompt itself, keyed by the clip and its words: corrected words make
+            # a new one.
+            options.update(ref_audio=str(voice.reference.resolve()), ref_text=self._ref_text(voice.reference, xvec))
+            if xvec:
+                options["xvec_only"] = True
+        else:
+            options["voice_clone_prompt"] = self._prompt(voice.reference, xvec)
+        if streaming:
+            return self._model.generate_voice_clone_streaming(chunk_size=12, **options)
+        return self._model.generate_voice_clone(**options)
+
+    def _speaker(self):
+        """qwen_tts's inner model, which has the speaker encoder."""
+        wrapper = self._model.model if self.faster else self._model
+        return wrapper.model
+
+    def _voiceprint(self, audio: np.ndarray) -> np.ndarray:
+        """The speaker embedding of mono OUTPUT_RATE (24 kHz) audio, unit length."""
+        found = self._speaker().extract_speaker_embedding(audio=np.ascontiguousarray(audio, dtype=np.float32),
+                                                         sr=OUTPUT_RATE)
+        found = found.float().cpu().numpy().ravel() if hasattr(found, "cpu") else np.asarray(found).ravel()
+        return found / (np.linalg.norm(found) or 1.0)
+
+    def _sounds_like(self, opening: np.ndarray, voice: Voice) -> float:
+        """How much the start of a reply sounds like the voice's reference clip (cosine, 1 = the same)."""
+        if voice.reference not in self._voiceprints:
+            clip, rate = sf.read(voice.reference, dtype="float32")
+            self._voiceprints[voice.reference] = self._voiceprint(to_output(clip, rate))
+        return float(self._voiceprint(opening) @ self._voiceprints[voice.reference])
+
+    def _steady(self, opening: np.ndarray, voice: Voice, tries: list, at: int) -> bool:
+        """Whether this opening may play: the voice's own, or the last go anyway."""
+        if self._guard <= 0 or tries[at][1] or at == len(tries) - 1 or opening.size < _GUARD_LEAST * OUTPUT_RATE:
+            return True
+        likeness = self._sounds_like(opening, voice)
+        if likeness >= self._guard:
+            return True
+        log.info("voice of %s ran off at the start (%.3f like it): drawing it again%s", voice.type, likeness,
+                 " as its timbre only" if tries[at + 1][1] else "")
+        return False
 
     @staticmethod
-    def _same_draw(voice: Voice) -> None:
+    def _same_draw(voice: Voice, draw: int = 0) -> None:
         """Each voice type always samples from the same random start: with a fresh one per line the
         cloned voice drifts (older, younger, another accent) from one reply to the next."""
         import torch
-        torch.manual_seed(zlib.crc32(voice.type.lower().encode()))
+        torch.manual_seed(zlib.crc32(voice.type.lower().encode()) + draw)
 
     def synthesize(self, text: str, voice: Voice, language: str) -> np.ndarray:
         """Blocking: call from a worker thread. Returns mono float32 at OUTPUT_RATE."""
         with self._lock:
-            self._same_draw(voice)
-            if self.faster:
-                # It keeps each clip's prompt itself, keyed by the clip and its words: corrected words
-                # make a new one.
-                wavs, rate = self._model.generate_voice_clone(
-                    text=text.strip(), language=self.language(language), ref_audio=str(voice.reference.resolve()),
-                    ref_text=self.words(voice.reference), **self._generation)
-            else:
-                wavs, rate = self._model.generate_voice_clone(
-                    text=text.strip(), language=self.language(language),
-                    voice_clone_prompt=self._prompt(voice.reference), **self._generation)
-        wav = wavs[0]
-        wav = wav.float().cpu().numpy() if hasattr(wav, "cpu") else np.asarray(wav, dtype=np.float32)
-        return to_output(wav, rate)
+            tries = self._tries()
+            for at, (draw, xvec) in enumerate(tries):
+                self._same_draw(voice, draw)
+                wavs, rate = self._generate(text, voice, language, xvec, streaming=False)
+                wav = wavs[0]
+                wav = to_output(wav.float().cpu().numpy() if hasattr(wav, "cpu") else np.asarray(wav, np.float32), rate)
+                if self._steady(wav[:int(_GUARD_SECONDS * OUTPUT_RATE)], voice, tries, at):
+                    return wav
+        return wav
 
     @property
     def streams(self) -> bool:
@@ -423,16 +491,37 @@ class QwenEngine(_HearsReferences):
         """The whole reply in one generation, as it comes: about a second of speech per piece (faster
         backend only). Blocking: iterate it on a worker thread. `stop` ends it early."""
         with self._lock:
-            self._same_draw(voice)
-            pieces = self._model.generate_voice_clone_streaming(
-                text=text.strip(), language=self.language(language), ref_audio=str(voice.reference.resolve()),
-                ref_text=self.words(voice.reference), chunk_size=12, **self._generation)
-            for audio, rate, _ in pieces:
-                if stop is not None and stop.is_set():
-                    pieces.close()
+            tries = self._tries()
+            for at, (draw, xvec) in enumerate(tries):
+                self._same_draw(voice, draw)
+                pieces = self._generate(text, voice, language, xvec, streaming=True)
+                # The opening is held back until the guard has heard it: what plays can't be taken back.
+                held, checked = [], self._guard <= 0 or xvec
+                for audio, rate, _ in pieces:
+                    if stop is not None and stop.is_set():
+                        pieces.close()
+                        return
+                    audio = to_output(audio.float().cpu().numpy() if hasattr(audio, "cpu")
+                                      else np.asarray(audio, dtype=np.float32), rate)
+                    if checked:
+                        yield audio
+                        continue
+                    held.append(audio)
+                    if sum(a.size for a in held) < _GUARD_SECONDS * OUTPUT_RATE:
+                        continue
+                    opening = np.concatenate(held)
+                    if not self._steady(opening, voice, tries, at):
+                        pieces.close()
+                        break
+                    checked, held = True, []
+                    yield opening
+                else:
+                    if held:  # a short reply, all of it heard before it plays
+                        opening = np.concatenate(held)
+                        if not self._steady(opening, voice, tries, at):
+                            continue
+                        yield opening
                     return
-                audio = audio.float().cpu().numpy() if hasattr(audio, "cpu") else np.asarray(audio, dtype=np.float32)
-                yield to_output(audio, rate)
 
 
 class QwenServerEngine(_HearsReferences):

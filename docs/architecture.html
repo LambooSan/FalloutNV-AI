@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Устройство FNVAI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: technical reference for the person who builds the mod
+   IDEA an engineering datasheet: title strip, exact panels, one wiring diagram
+   PICTURE wiring diagram of game, companion and models, then a sequence chart of one conversation
+   COLOUR white, ink, cobalt strip and zones, orange only for the game<->companion wire
+   TYPE Space Grotesk 600 + Inter
+   LAYOUT strip with title and verdict, full-width diagram, then sections with tables; phone scrolls the diagrams */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0e19);--ink:light-dark(#111418,#e7eaf4);--mut:light-dark(#4f5664,#9aa2b6);--line:light-dark(#c9cfdc,#323a52);--cob:light-dark(#1240e0,#7f9bff);--acc:light-dark(#cf4f12,#ff8d4e);--z1:light-dark(#eef2ff,#131a33);--z2:light-dark(#f5f5f2,#151822);--z3:light-dark(#fff3ea,#26190f);--box:light-dark(#ffffff,#0e1220)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px)}
+h2{font-size:clamp(22px,2.6vw,28px);margin-bottom:12px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:#1240e0;color:#fff}
+.strip p{color:#dfe6ff;font-size:17px;margin-top:14px}
+.nav{display:flex;gap:6px 20px;flex-wrap:wrap;margin-top:22px}
+.nav a{color:#fff;font-weight:600;text-decoration:none;border-bottom:2px solid #8fa8ff;padding-bottom:2px}
+.nav a:hover,.nav a:focus-visible{border-color:#fff;outline:none}
+figure{margin:0}
+.dia{overflow-x:auto;border:1px solid var(--line);background:var(--box)}
+.dia svg{display:block;width:100%;height:auto}
+.d1 svg{min-width:1000px}
+.d2 svg{min-width:900px}
+figcaption{color:var(--mut);font-size:15px;margin-top:10px;max-width:90ch}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:14px;color:var(--mut);margin-top:8px}
+.key i{display:inline-block;width:26px;height:0;border-top:2.5px solid var(--acc);vertical-align:middle;margin-right:6px}
+.key i.n{border-color:var(--ink)}
+.key i.z{border:0;width:14px;height:14px;background:var(--z1);outline:1px solid var(--line)}
+.key i.z2{border:0;width:14px;height:14px;background:var(--z2);outline:1px solid var(--line)}
+.key i.z3{border:0;width:14px;height:14px;background:var(--z3);outline:1px solid var(--line)}
+svg text{fill:currentColor;font-family:Inter,system-ui,sans-serif}
+.zone{stroke:var(--line);stroke-width:1}
+.z1{fill:var(--z1)}.z2{fill:var(--z2)}.z3{fill:var(--z3)}
+.dash{stroke-dasharray:6 4}
+.box{fill:var(--box);stroke:var(--ink);stroke-width:1.2}
+.inner{fill:var(--z1);stroke:var(--cob);stroke-width:1.2}
+.zt{font:700 13px "Space Grotesk",Inter,sans-serif;fill:var(--cob)}
+.t{font-size:13px;font-weight:600}
+.s{font-size:11.5px;fill:var(--mut)}
+.w{fill:none;stroke:var(--ink);stroke-width:1.4}
+.wa{fill:none;stroke:var(--acc);stroke-width:2.2}
+.lab{font-size:11.5px;paint-order:stroke;stroke:var(--box);stroke-width:4px}
+.laba{font-size:11.5px;font-weight:600;fill:var(--acc);paint-order:stroke;stroke:var(--box);stroke-width:4px}
+.life{stroke:var(--line);stroke-width:1.2;stroke-dasharray:4 4}
+.mk{fill:var(--ink)}.mka{fill:var(--acc)}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 40px}
+@media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+ol.boot{margin:0;padding-left:1.4em;max-width:70ch}
+ol.boot li{margin-bottom:6px}
+code{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--z1);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.note{border-left:4px solid var(--acc);padding:10px 14px;background:var(--z3);max-width:70ch;margin-top:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--line);padding:8px 10px 8px 0;vertical-align:top}
+td:first-child{white-space:nowrap;font-weight:600}
+section+section{border-top:1px solid var(--line)}
+footer{color:var(--mut);font-size:14px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--mut);font-weight:400}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band strip">
+  <div class="wrap">
+    <h1>Как устроен FNVAI</h1>
+    <p>Игра только сообщает, что происходит, и исполняет команды. Всё решает companion: один процесс Python с моделями, лором, памятью и голосами. Между ними идёт JSON по TCP, одна строка на сообщение.</p>
+    <nav class="nav" aria-label="Разделы">
+      <a href="#parts">Компоненты</a><a href="#talk">Один разговор</a><a href="#models">Настройки моделей</a><a href="#boot">Запуск</a><a href="#owners">Кто чем владеет</a><a href="#wire">Протокол</a><a href="#mods">Модули</a>
+    </nav>
+  </div>
+</header>
+
+<section class="band" id="parts">
+  <div class="wrap">
+    <h2>Компоненты и связи</h2>
+    <figure class="d1">
+      <div class="dia">
+      <svg viewBox="0 0 1200 700" role="img" aria-label="Плагин FNVAI.dll в игре связан с companion по TCP; companion сам пишет микрофон и экран, обращается к трём моделям и отдаёт панель настроек в браузер; игра друга подключается через fnvai relay">
+        <defs>
+          <marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0L10,5L0,10z"/></marker>
+          <marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mka" d="M0,0L10,5L0,10z"/></marker>
+        </defs>
+
+        <!-- player's PC -->
+        <rect class="zone z1" x="20" y="20" width="270" height="435"/>
+        <text class="zt" x="35" y="42">Компьютер игрока</text>
+        <rect class="box" x="35" y="52" width="240" height="278"/>
+        <text class="t" x="50" y="72">FalloutNV.exe</text>
+        <rect class="inner" x="50" y="84" width="210" height="168"/>
+        <text class="t" x="62" y="104">FNVAI.dll · плагин xNVSE</text>
+        <text class="s" x="62" y="128">Bridge: TCP-клиент</text>
+        <text class="s" x="62" y="154">GameContext: читает мир</text>
+        <text class="s" x="62" y="180">Audio: голос у NPC</text>
+        <text class="s" x="62" y="206">Coop: сессия co-op</text>
+        <text class="s" x="62" y="232">AutoStart: запуск companion</text>
+        <rect class="box" x="50" y="266" width="210" height="50"/>
+        <text class="t" x="62" y="287">NVCoop.dll</text>
+        <text class="s" x="62" y="305">опционально, форк co-op</text>
+        <rect class="box" x="35" y="360" width="240" height="34"/>
+        <text class="t" x="50" y="382">Микрофон</text>
+        <rect class="box" x="35" y="404" width="240" height="34"/>
+        <text class="t" x="50" y="426">Экран</text>
+        <text class="s" x="98" y="426">Desktop Duplication</text>
+
+        <!-- friend's PC -->
+        <rect class="zone z1 dash" x="20" y="490" width="270" height="190"/>
+        <text class="zt" x="35" y="512">Компьютер друга (co-op)</text>
+        <rect class="box" x="35" y="524" width="240" height="44"/>
+        <text class="t" x="50" y="551">FalloutNV.exe + FNVAI.dll</text>
+        <path class="wa" d="M155,568V614" marker-end="url(#ma)"/>
+        <text class="laba" x="164" y="596">127.0.0.1</text>
+        <rect class="box" x="35" y="618" width="240" height="46"/>
+        <text class="t" x="50" y="638">fnvai relay</text>
+        <text class="s" x="50" y="656">микрофон и кадры друга</text>
+
+        <!-- companion -->
+        <rect class="zone z2" x="400" y="20" width="485" height="660"/>
+        <text class="zt" x="420" y="42">companion · python -m fnvai</text>
+        <rect class="box" x="420" y="54" width="440" height="52" style="stroke:var(--acc);stroke-width:2"/>
+        <text class="t" x="436" y="75">server.py · GameSession</text>
+        <text class="s" x="436" y="95">TCP :8765 · ведёт разговор, раздаёт работу модулям</text>
+
+        <rect class="box" x="420" y="140" width="210" height="70"/>
+        <text class="t" x="434" y="162">voice</text>
+        <text class="s" x="434" y="181">audio + stt · Whisper</text>
+        <text class="s" x="434" y="198">речь игрока в текст</text>
+        <rect class="box" x="650" y="140" width="210" height="70"/>
+        <text class="t" x="664" y="162">vision</text>
+        <text class="s" x="664" y="181">кадр в описание</text>
+        <text class="s" x="664" y="198">что NPC видит вокруг</text>
+
+        <rect class="box" x="420" y="250" width="210" height="66"/>
+        <text class="t" x="434" y="271">initiative</text>
+        <text class="s" x="434" y="290">NPC заговаривает первым</text>
+        <text class="s" x="434" y="306">по look_around</text>
+        <rect class="box" x="650" y="250" width="210" height="66"/>
+        <text class="t" x="664" y="271">dialogue</text>
+        <text class="s" x="664" y="290">lore · memory · prompts</text>
+        <text class="s" x="664" y="306">conversation · party</text>
+        <rect class="box" x="420" y="334" width="210" height="66"/>
+        <text class="t" x="434" y="355">rumors</text>
+        <text class="s" x="434" y="374">слухи расходятся</text>
+        <text class="s" x="434" y="390">по другим NPC</text>
+        <rect class="box" x="650" y="334" width="210" height="66"/>
+        <text class="t" x="664" y="355">actions</text>
+        <text class="s" x="664" y="374">follow, trade, attack…</text>
+        <text class="s" x="664" y="390">после каждой реплики</text>
+
+        <rect class="box" x="420" y="440" width="440" height="60"/>
+        <text class="t" x="434" y="462">speech · tts</text>
+        <text class="s" x="434" y="484">Qwen3-TTS · XTTS · Silero, голос клонируется из озвучки игры</text>
+
+        <rect class="box" x="420" y="530" width="135" height="66"/>
+        <text class="t" x="432" y="551">store</text>
+        <text class="s" x="432" y="570">SQLite fnvai.db</text>
+        <text class="s" x="432" y="586">память, слухи</text>
+        <rect class="box" x="570" y="530" width="140" height="66"/>
+        <text class="t" x="582" y="551">lore · esm</text>
+        <text class="s" x="582" y="570">YAML + мастер-файлы</text>
+        <text class="s" x="582" y="586">биографии, квесты</text>
+        <rect class="box" x="725" y="530" width="135" height="66"/>
+        <text class="t" x="737" y="551">web</text>
+        <text class="s" x="737" y="570">панель :8766</text>
+        <text class="s" x="737" y="586">config.yaml</text>
+        <text class="s" x="412" y="660">relay подключается к server.py как ещё одна игра</text>
+
+        <!-- models -->
+        <rect class="zone z3" x="905" y="120" width="280" height="395"/>
+        <text class="zt" x="920" y="142">Роли моделей · OpenAI API</text>
+        <rect class="box" x="940" y="150" width="230" height="50"/>
+        <text class="t" x="954" y="171">Зрение</text>
+        <text class="s" x="954" y="189">принимает картинки</text>
+        <rect class="box" x="940" y="258" width="230" height="50"/>
+        <text class="t" x="954" y="279">Персонажи и реплики</text>
+        <text class="s" x="954" y="297">ответы, первые фразы, сводки</text>
+        <rect class="box" x="940" y="342" width="230" height="50"/>
+        <text class="t" x="954" y="363">Действия</text>
+        <text class="s" x="954" y="381">действие, слух, молчание</text>
+        <rect class="box" x="940" y="440" width="230" height="50"/>
+        <text class="t" x="954" y="461">Знания о мире</text>
+        <text class="s" x="954" y="479">биографии NPC в панели</text>
+        <text class="s" x="920" y="420">все берут пустые поля из «Основной»</text>
+        <text class="s" x="920" y="508">Ollama · LM Studio · облако</text>
+        <rect class="box" x="940" y="536" width="230" height="54"/>
+        <text class="t" x="954" y="558">браузер</text>
+        <text class="s" x="954" y="577">настройки, персонажи, лог</text>
+
+        <!-- wires -->
+        <path class="wa" d="M260,128H330V80H418" marker-start="url(#ma)" marker-end="url(#ma)"/>
+        <text class="laba" x="374" y="72" text-anchor="middle">JSON по TCP</text>
+        <path class="wa" d="M275,641H398" marker-end="url(#ma)"/>
+        <text class="laba" x="337" y="633" text-anchor="middle">TCP + токен</text>
+        <path class="w" d="M275,377H318V175H418" marker-end="url(#m)"/>
+        <text class="lab" x="369" y="168" text-anchor="middle">PTT</text>
+        <path class="w" d="M275,421H345V228H755V212" marker-end="url(#m)"/>
+        <text class="lab" x="540" y="224" text-anchor="middle">кадр при PTT</text>
+        <path class="w" d="M630,283H648" marker-end="url(#m)"/>
+        <path class="w" d="M650,300H640V438" marker-end="url(#m)"/>
+        <text class="lab" x="646" y="425">реплика</text>
+        <path class="w" d="M860,175H938" marker-end="url(#m)"/>
+        <path class="w" d="M860,283H938" marker-end="url(#m)"/>
+        <path class="w" d="M860,367H938" marker-end="url(#m)"/>
+        <path class="w" d="M860,548H895V465H938" marker-end="url(#m)"/>
+        <path class="w" d="M860,563H938" marker-start="url(#m)" marker-end="url(#m)"/>
+        <text class="lab" x="899" y="555" text-anchor="middle">HTTP</text>
+      </svg>
+      </div>
+      <figcaption>Плагин ничего не решает: он читает состояние мира, исполняет действия NPC и проигрывает голоса. Всё остальное делает companion, а server.py в нём ведёт каждую подключённую игру (GameSession) и раздаёт работу модулям. Если companion стоит на том же компьютере, что и игра, он сам пишет микрофон и снимает экран. Игра друга подключается к своему relay на 127.0.0.1, а relay передаёт звук и кадры дальше по сети.</figcaption>
+      <div class="key"><span><i></i>провод между игрой и companion</span><span><i class="n"></i>внутренние вызовы</span><span><i class="z"></i>игра</span><span><i class="z2"></i>companion</span><span><i class="z3"></i>модели, свои или облачные</span></div>
+    </figure>
+  </div>
+</section>
+
+<section class="band" id="talk">
+  <div class="wrap">
+    <h2>Один разговор, от кнопки до действия</h2>
+    <figure class="d2">
+      <div class="dia"><svg id="seq" viewBox="0 0 1080 640" role="img" aria-label="Последовательность: игрок зажимает push-to-talk, companion распознаёт речь, LLM пишет ответ, игра показывает субтитры и играет голос, затем малая модель выбирает действие и игра его исполняет"></svg></div>
+      <figcaption>Оранжевым отмечено то, что идёт по проводу между игрой и companion. Субтитры появляются раньше голоса: speech синтезирует ответ отдельно, а действие выбирается уже после реплики, коротким вторым запросом к малой модели. Свои слухи rumors тоже получает из сводки, которую пишет модель действий.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" id="models">
+  <div class="wrap">
+    <h2>Пять настроек моделей: кто какую вызывает</h2>
+    <p>«Основная» сама ничего не вызывает: это база, из которой четыре роли берут каждое поле, которое в них не заполнено. Если всё оставить пустым, одна модель делает всё. Вызывают модели только четыре роли, каждая для своей работы.</p>
+    <figure class="d2">
+      <div class="dia">
+      <svg viewBox="0 0 1100 400" role="img" aria-label="Основная модель передаёт незаполненные поля четырём ролям: Персонажи и реплики, Действия, Зрение, Знания о мире; каждая роль обслуживает свои модули при своём условии">
+        <defs>
+          <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0L10,5L0,10z"/></marker>
+        </defs>
+        <rect class="box" x="20" y="152" width="200" height="96" style="stroke:var(--cob);stroke-width:2"/>
+        <text class="t" x="36" y="178">Основная</text>
+        <text class="s" x="36" y="198">models.default</text>
+        <text class="s" x="36" y="216">сама не вызывается,</text>
+        <text class="s" x="36" y="233">только база для ролей</text>
+
+        <path class="w" d="M220,200H260V60H298" marker-end="url(#r)"/>
+        <path class="w" d="M260,200V155H298" marker-end="url(#r)"/>
+        <path class="w" d="M260,200V250H298" marker-end="url(#r)"/>
+        <path class="w" d="M260,200V345H298" marker-end="url(#r)"/>
+
+        <rect class="box" x="300" y="20" width="220" height="80"/>
+        <text class="t" x="316" y="46">Персонажи и реплики</text>
+        <text class="s" x="316" y="66">models.dialogue</text>
+        <text class="s" x="316" y="84">грузится при старте</text>
+        <rect class="box" x="300" y="115" width="220" height="80"/>
+        <text class="t" x="316" y="141">Действия</text>
+        <text class="s" x="316" y="161">models.actions</text>
+        <text class="s" x="316" y="179">грузится при старте</text>
+        <rect class="box" x="300" y="210" width="220" height="80"/>
+        <text class="t" x="316" y="236">Зрение</text>
+        <text class="s" x="316" y="256">models.vision</text>
+        <text class="s" x="316" y="274">грузится при старте</text>
+        <rect class="box" x="300" y="305" width="220" height="80" style="stroke-dasharray:5 3"/>
+        <text class="t" x="316" y="331">Знания о мире</text>
+        <text class="s" x="316" y="351">models.lore</text>
+        <text class="s" x="316" y="369">не грузится, нет в логе</text>
+
+        <path class="w" d="M520,60H678" marker-end="url(#r)"/>
+        <text class="lab" x="600" y="53" text-anchor="middle">всегда</text>
+        <path class="w" d="M520,155H678" marker-end="url(#r)"/>
+        <text class="lab" x="600" y="148" text-anchor="middle">actions_enabled</text>
+        <path class="w" d="M520,250H678" marker-end="url(#r)"/>
+        <text class="lab" x="600" y="243" text-anchor="middle">vision.enabled</text>
+        <path class="w" d="M520,345H678" marker-end="url(#r)"/>
+        <text class="lab" x="600" y="338" text-anchor="middle">кнопка в панели</text>
+
+        <rect class="box" x="680" y="20" width="400" height="80"/>
+        <text class="t" x="696" y="44">dialogue · initiative · memory</text>
+        <text class="s" x="696" y="64">ответы NPC и реплики тех, кто вмешался; первая фраза,</text>
+        <text class="s" x="696" y="82">когда NPC заговаривает сам; сводка старых реплик в память</text>
+        <rect class="box" x="680" y="115" width="400" height="80"/>
+        <text class="t" x="696" y="139">actions → rumors</text>
+        <text class="s" x="696" y="159">после реплики, одним JSON: какие действия, какой слух</text>
+        <text class="s" x="696" y="177">пойдёт по округе и обещал ли игрок молчать (secret)</text>
+        <rect class="box" x="680" y="210" width="400" height="80"/>
+        <text class="t" x="696" y="234">vision</text>
+        <text class="s" x="696" y="254">описание кадра, снятого при нажатии PTT; ответ ждёт его</text>
+        <text class="s" x="696" y="272">до vision.wait_seconds, потом идёт без него</text>
+        <rect class="box" x="680" y="305" width="400" height="80"/>
+        <text class="t" x="696" y="329">web · characters</text>
+        <text class="s" x="696" y="349">страница «Персонажи»: черновик или правка биографии NPC;</text>
+        <text class="s" x="696" y="367">в игре не участвует</text>
+      </svg>
+      </div>
+      <figcaption>Пунктиром обведена роль, которую companion не загружает заранее. Слухи (rumors) пишет модель действий, отдельной модели у них нет: если выключить действия, пропадут и новые слухи.</figcaption>
+    </figure>
+    <div class="scroll" style="margin-top:24px"><table class="stack">
+      <thead><tr><th>Настройка</th><th>Ключ config.yaml</th><th>Кто вызывает</th><th>Условие и загрузка</th><th>Особенности</th></tr></thead>
+      <tbody>
+        <tr><td>Основная</td><td><code>models.default</code> (старое имя <code>llm:</code>)</td><td>никто напрямую</td><td>нет</td><td>Роль берёт из неё каждое пустое поле. Роль со своей моделью или адресом не берёт её ротацию. Роль со своим адресом не берёт её ключ API. Выбранный пресет заменяет весь раздел <code>models:</code></td></tr>
+        <tr><td>Персонажи и реплики</td><td><code>models.dialogue</code></td><td>dialogue: ответы, реплики вмешавшихся NPC, повторы при пустом ответе, сводки памяти; первая фраза NPC (initiative) через dialogue</td><td>всегда; в логе при старте; держится загруженной на сервере LM Studio</td><td>По умолчанию 200 токенов на ответ</td></tr>
+        <tr><td>Действия</td><td><code>models.actions</code></td><td>actions после каждой реплики; rumors берёт слух из того же ответа</td><td><code>actions_enabled</code>, не <code>--mock</code>; в логе при старте</td><td>Отвечает по JSON-схеме, хватает малой быстрой модели</td></tr>
+        <tr><td>Зрение</td><td><code>models.vision</code></td><td>vision: кадр при PTT</td><td><code>vision.enabled</code>, не <code>--no-vision</code> и не <code>--mock</code>; в логе при старте</td><td>Модель должна принимать картинки. Свой таймаут <code>vision.timeout_seconds</code></td></tr>
+        <tr><td>Знания о мире</td><td><code>models.lore</code></td><td>web: «Персонажи» → «Переписать через ИИ» или черновик записи</td><td>только по кнопке; companion её не загружает заранее и не пишет в лог при старте</td><td>Не меньше 1500 токенов, таймаут не меньше 120 с, temperature не выше 0.7: роль пишет целую запись в JSON</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section class="band" id="boot">
+  <div class="wrap grid2">
+    <div>
+      <h2>Запуск companion</h2>
+      <p>Тот же порядок, что виден в консоли при <code>python -m fnvai</code>:</p>
+      <ol class="boot">
+        <li><code>config.yaml</code>: какие модели заняты под диалог, действия и зрение.</li>
+        <li>Лор: биографии, регионы, фракции, условия квестов.</li>
+        <li>Движок голосов NPC выбран, но ещё не загружен.</li>
+        <li>Панель настроек на <code>127.0.0.1:8766</code>.</li>
+        <li>server.py слушает <code>:8765</code>. С этого момента игра уже может подключиться.</li>
+        <li>Фоном, пока текстовые ответы уже работают: микрофон, проверка сервера моделей, Whisper, загрузка TTS и захват CUDA graphs.</li>
+        <li>Ожидание игры. Следующие строки в логе: <code>connection from …</code> и <code>game connected: plugin v…</code>.</li>
+      </ol>
+      <div class="note">Если последняя строка в логе <code>Qwen3-TTS … ready</code>, companion загрузился и ждёт игру. Если при этом в консоли снова появилось приглашение <code>PS&gt;</code>, процесс завершился. Теперь он оставляет об этом строку в логе.</div>
+    </div>
+    <div id="owners">
+      <h2>Кто чем владеет</h2>
+      <p>У каждого куска состояния один владелец. Остальные читают у него и не держат своих копий.</p>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Слой</th><th>Владелец</th><th>Что</th></tr></thead>
+        <tbody>
+          <tr><td>Мир</td><td>игра; в co-op игра хоста</td><td>где NPC и что они делают, бой, инвентари, смерти, квесты, время, сохранение</td></tr>
+          <tr><td>Разум</td><td>companion</td><td>память NPC, слухи, характер и лор, что NPC говорит и решает сделать</td></tr>
+          <tr><td>Игрок</td><td>игра этого игрока</td><td>его микрофон, экран, HUD, инвентарь и крышки</td></tr>
+          <tr><td>Сессия</td><td>NVCoop.dll</td><td>кто хост, кто в сессии, какой актёр за кого стоит</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="wire">
+  <div class="wrap">
+    <h2>Протокол: JSON по строкам, версия 2</h2>
+    <p>При подключении плагин шлёт <code>hello.protocol</code>. Если версия не совпадает с companion, тот пишет в лог, что обновить. Подключение с другого компьютера должно предъявить <code>hello.token</code>.</p>
+    <div class="grid2">
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Игра → companion</th><th>Когда</th></tr></thead>
+        <tbody>
+          <tr><td>hello</td><td>при каждом подключении: версия, язык, папка Data, co-op</td></tr>
+          <tr><td>ptt_start / ptt_stop</td><td>кнопка разговора нажата и отпущена, с тем, кто рядом</td></tr>
+          <tr><td>player_say</td><td>реплика текстом, консольная AISay</td></tr>
+          <tr><td>look_around</td><td>каждые несколько секунд тишины</td></tr>
+          <tr><td>coop</td><td>изменилась сессия co-op</td></tr>
+          <tr><td>game_loaded</td><td>загружено сохранение</td></tr>
+          <tr><td>action_result</td><td>после каждого шага действия NPC</td></tr>
+          <tr><td>barter_done, lead_done</td><td>закрыт бартер, NPC довёл игрока</td></tr>
+        </tbody>
+      </table></div>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Companion → игра</th><th>Что значит</th></tr></thead>
+        <tbody>
+          <tr><td>player_said</td><td>что расслышало распознавание речи</td></tr>
+          <tr><td>npc_say</td><td>показать реплику субтитрами</td></tr>
+          <tr><td>npc_audio</td><td>проиграть wav у NPC (или npc_speech: жестикулировать)</td></tr>
+          <tr><td>npc_actions</td><td>выполнить действия по порядку, отчитаться о каждом</td></tr>
+          <tr><td>npc_wake</td><td>к спящему обратились: встать</td></tr>
+          <tr><td>watch_quests</td><td>сообщать прогресс этих квестов</td></tr>
+          <tr><td>notice / error</td><td>сказать игроку</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="mods">
+  <div class="wrap">
+    <h2>Модули companion</h2>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Модуль</th><th>Что делает</th><th>С кем говорит</th></tr></thead>
+      <tbody>
+        <tr><td>server</td><td>TCP-сервер, GameSession на каждую игру, порядок разговора</td><td>все модули, плагин</td></tr>
+        <tr><td>runtime</td><td>собирает всё из config.yaml, при сохранении пересобирает по частям</td><td>web, server</td></tr>
+        <tr><td>party</td><td>co-op: кто слышит NPC, очередь реплик, где выполнять действие</td><td>server</td></tr>
+        <tr><td>voice, audio, stt</td><td>запись по PTT, Whisper</td><td>микрофон, relay</td></tr>
+        <tr><td>vision</td><td>кадр через dxcam, описание моделью зрения</td><td>модель зрения</td></tr>
+        <tr><td>dialogue</td><td>реплика игрока в ответы NPC, все рядом слушают</td><td>prompts, memory, LLM</td></tr>
+        <tr><td>conversation</td><td>к кому обращаются, кто подслушивает</td><td>dialogue</td></tr>
+        <tr><td>prompts</td><td>системный промпт: лор, состояние игрока, квесты, репутация</td><td>lore, condition, standing, quests</td></tr>
+        <tr><td>memory, store</td><td>что NPC помнит; SQLite cache/fnvai.db</td><td>dialogue</td></tr>
+        <tr><td>actions</td><td>второй короткий запрос: что NPC делает после реплики</td><td>LLM действий, плагин</td></tr>
+        <tr><td>rumors</td><td>сводка разговора расходится по другим NPC</td><td>actions, store</td></tr>
+        <tr><td>initiative</td><td>NPC заговаривает сам, по look_around</td><td>dialogue</td></tr>
+        <tr><td>speech, tts</td><td>голос по предложениям: Qwen3-TTS, XTTS, Silero</td><td>voices, stress, плагин</td></tr>
+        <tr><td>voices, bsa</td><td>образцы голоса из архивов озвучки игры</td><td>speech</td></tr>
+        <tr><td>lore, esm, npcs, lines, quests</td><td>биографии, ID из мастер-файлов, родные реплики NPC, квесты</td><td>prompts</td></tr>
+        <tr><td>llm, providers, model_loader</td><td>клиенты OpenAI API, адреса и ключи, загрузка моделей ролей, кроме «Знаний о мире», в LM Studio</td><td>серверы моделей</td></tr>
+        <tr><td>config, presets</td><td>пять настроек моделей: «Основная» и четыре роли поверх неё; пресеты целиком заменяют раздел models</td><td>runtime, web</td></tr>
+        <tr><td>web, characters</td><td>панель настроек и редактор персонажей</td><td>браузер, runtime</td></tr>
+        <tr><td>relay, remote</td><td>игра на другом компьютере: звук и кадры по сети</td><td>server</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<footer class="band"><div class="wrap">Собрано по ARCHITECTURE.md и исходникам companion/fnvai и plugin/src, протокол версии 2.</div></footer>
+
+<script>
+{
+  const L=[["игра · FNVAI.dll",70],["server.py",220],["voice · vision",370],["dialogue",520],["speech",670],["actions",820],["LLM",990]];
+  // [from, to, label, crosses the wire]
+  const S=[
+    [0,1,"ptt_start",1],[1,2,"запись + кадр",0],[0,1,"ptt_stop",1],[2,1,"текст (Whisper)",0],[1,0,"player_said",1],
+    [1,3,"реплика + кто рядом, квесты, кадр",0],[3,6,"промпт: лор, память, слухи",0],[6,3,"ответ",0],[3,1,"реплика NPC",0],
+    [1,0,"npc_say · субтитры",1],[1,4,"текст реплики",0],[4,0,"npc_audio · wav у NPC (через server)",1],
+    [1,5,"последние реплики",0],[5,6,"какое действие?",0],[5,1,"действия",0],[1,0,"npc_actions",1],[0,1,"action_result",1]
+  ];
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const top=50,y0=88,step=32,end=y0+(S.length-1)*step+22;
+  let o=`<defs><marker id="q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0L10,5L0,10z"/></marker><marker id="qa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="mka" d="M0,0L10,5L0,10z"/></marker></defs>`;
+  o+=L.map(([n,x])=>`<line class="life" x1="${x}" y1="${top}" x2="${x}" y2="${end}"/><rect class="box" x="${x-66}" y="10" width="132" height="40"${x===70?' style="fill:var(--z1)"':''}/><text class="t" x="${x}" y="35" text-anchor="middle">${esc(n)}</text>`).join("");
+  o+=S.map(([a,b,t,w],i)=>{
+    const y=y0+i*step,x1=L[a][1],x2=L[b][1],d=x2>x1?1:-1;
+    return `<line class="${w?"wa":"w"}" x1="${x1}" y1="${y}" x2="${x2-d*2}" y2="${y}" marker-end="url(#${w?"qa":"q"})"/><text class="${w?"laba":"lab"}" x="${(x1+x2)/2}" y="${y-6}" text-anchor="middle">${esc(t)}</text>`;
+  }).join("");
+  document.getElementById("seq").innerHTML=o;
+}
+</script>
+</body>
+</html>

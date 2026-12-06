@@ -31,7 +31,7 @@ NVDLC04EDE:
     still a machine that wants to help.
   speech: Youthful, earnest, a recorded human voice that cares. Beeps under it.
 
-NVCompanionEdE:
+NVCompanionEdE: &ede
   region: primm
   speaks: true
   bio: >-
@@ -39,6 +39,10 @@ NVCompanionEdE:
     meaning comes through. You have latched onto the courier. You like being useful and you like
     being repaired. You do not explain the Enclave to strangers. You were found near {Primm}.
   speech: Beeps, whirs, and short playback. Affectionate, not verbal until a recording plays.
+
+# ED-E after an armour or weapons upgrade is another creature record: without these he fell silent.
+NVCompanionEdEUpgradeArmor: *ede
+NVCompanionEdEUpgradeWeapons: *ede
 
 NVDLC04MarkedMenHunterBoss:
   region: divide

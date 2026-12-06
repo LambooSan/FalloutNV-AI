@@ -46,7 +46,7 @@ class FakeVoice:
         self.started = True
 
     async def stop(self, language, hint=""):
-        self.language = language
+        self.language, self.hint = language, hint
         return self.heard
 
     async def hear(self, audio, language, hint="", loudness=None):
@@ -83,6 +83,24 @@ async def test_push_to_talk_round_trip():
         assert reply["type"] == "npc_say"
         assert reply["text"] == "mock: I heard you say: (said in an ordinary voice) Где взять воды?"
         assert voice.started and voice.language == "ru"
+        writer.close()
+    finally:
+        server.cancel()
+
+
+async def test_speech_recognition_is_primed_with_the_food_and_medicine_the_player_carries():
+    """"ИРП" was heard as "РП": the names of what may be handed over are worth priming."""
+    voice = FakeVoice("Возьми ИРП.")
+    server, writer, send, receive = await _start(voice)
+    try:
+        send({"type": "ptt_start", "request_id": 3, "npc": {"ref_id": 42, "name": "Санни Смайлс"},
+              "inventory": [{"key": "a", "name": "ИРП", "count": 2, "kind": "aid"},
+                            {"key": "b", "name": "Спок", "count": 0, "kind": "aid"},
+                            {"key": "c", "name": "Винтовка охотника", "count": 1, "kind": "weapon"}]})
+        send({"type": "ptt_stop"})
+        await writer.drain()
+        assert (await receive())["text"] == "Возьми ИРП."
+        assert "ИРП" in voice.hint and "Спок" not in voice.hint and "Винтовка" not in voice.hint
         writer.close()
     finally:
         server.cancel()
@@ -489,3 +507,30 @@ def test_co_op_state_follows_the_session_and_an_old_plugin_hello():
                "players": [{"id": 0, "name": "Курьер"}, {"id": 1, "name": "Друг"}]}
     session._on_coop(hosting)
     assert session.coop["role"] == "host" and len(session.coop["players"]) == 2
+
+
+async def test_an_npc_who_promised_more_caps_than_they_had_knows_it_and_the_player_is_told():
+    from fnvai.actions import Choice
+    from fnvai.server import GameSession, _Step
+    from test_authority import Sent
+
+    dialogue = Dialogue(MockModel(), history_turns=8)
+    session = GameSession(Runtime(Config(), dialogue), writer=Sent())
+    session.language = "ru"
+    session._seen_alive[7] = "Бартон Торн"
+    noted = []
+    dialogue.note = lambda ref, text: noted.append(text)
+    session._pending_actions[7] = [_Step(Choice("give_caps", amount=250), "Курьер")]
+    await session._on_action_result({"ref_id": 7, "action": "give_caps", "ok": True, "reason": "", "count": 2})
+    assert noted == ["You promised Курьер 250 caps but had only 2: you handed over all you had."]
+    assert session._writer.messages[0]["text"] == "Бартон Торн отдаёт только 2 крышки: больше нет"
+    from fnvai.server import _caps_ru
+    assert [_caps_ru(n) for n in (1, 2, 5, 11, 21, 112, 124)] == ["крышку", "крышки", "крышек", "крышек", "крышку", "крышек", "крышки"]
+
+
+def test_the_deal_example_is_no_longer_an_english_phrase_to_copy():
+    from fnvai.prompts import build_system_prompt
+
+    prompt = build_system_prompt({"name": "Бартон Торн", "caps": 2}, {"name": "Курьер", "caps": 300}, "ru")
+    assert "here you go" not in prompt and "in your own words and your own language" in prompt
+    assert "You have 2 caps: you can't hand over more than that" in prompt

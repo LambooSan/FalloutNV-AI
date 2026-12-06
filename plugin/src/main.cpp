@@ -69,6 +69,8 @@ namespace
 	float g_scanRadius = 2000.0f;
 	constexpr UInt32 kMaxNearby = 12;
 	constexpr UInt32 kMaxInventory = 300;  // items of the player's sent with a line, for "here, take this"
+	constexpr float kPlaceRadius = 9000.0f;  // ~130 m: doors and map markers an NPC could lead the player to
+	constexpr UInt32 kMaxPlaces = 15;
 	Cmd_Eval g_isKeyPressed = nullptr;
 	constexpr UInt32 kKeyFlag_RawState = 1 << 1;  // physical state, even if a script disabled the key
 	std::string g_bystanderFile;  // see "One-on-one fights"
@@ -161,6 +163,7 @@ namespace
 				{"npc", fnvai::DescribeActor(InterfaceManager::GetSingleton()->crosshairRef)},
 				{"nearby", std::move(nearby)},
 				{"bodies", fnvai::NearbyBodies(g_scanRadius, kMaxNearby)},
+				{"places", fnvai::NearbyPlaces(kPlaceRadius, kMaxPlaces)},
 				{"player", fnvai::DescribePlayer()},
 				{"inventory", fnvai::PlayerInventory(kMaxInventory)},
 				{"quests", fnvai::QuestStates()},
@@ -403,12 +406,105 @@ namespace
 	ULONGLONG g_followCheckedAt = 0;
 	NVSESerializationInterface* g_serialization = nullptr;
 
+	// --- Leading the player somewhere ----------------------------------------------------------
+	// An escort package walks the NPC to a place and waits whenever the player falls behind. The game has
+	// none for "any place", so each leader gets a copy of a plain vanilla one (no conditions, no scripts)
+	// aimed at where they lead. The copy lives only in memory: a save keeps a leader as a follower.
+	constexpr UInt32 kEscortTemplateId = 0x001384A8;  // vNiptonLegionCaravanTravel03, FalloutNV.esm
+	constexpr float kArrivedDistance = 450.0f;        // ~6 m from the door or marker: "here we are"
+	struct Lead
+	{
+		UInt32 place = 0;     // the door, map marker or person they lead to
+		std::string name;     // as the companion named it
+	};
+	std::unordered_map<UInt32, Lead> g_leading;             // NPC ref ID -> where they lead
+	std::unordered_map<UInt32, TESPackage*> g_leadPackages;  // NPC ref ID -> their own escort package
+
+	bool IsLeadPackage(UInt32 package)
+	{
+		for (const auto& [ref, own] : g_leadPackages)
+		{
+			if (own && own->refID == package)
+				return true;
+		}
+		return false;
+	}
+
 	void Escort(UInt32 refId, UInt32 package)
 	{
+		if (!IsLeadPackage(package))
+			g_leading.erase(refId);  // following, staying or let go: not leading any more
 		if (package)
 			g_escorted[refId] = package;
 		else
 			g_escorted.erase(refId);
+	}
+
+	// `npc`'s escort package, aimed at `place`; null if the template is missing (another game version?).
+	TESPackage* LeadPackage(UInt32 npc, TESObjectREFR* place)
+	{
+		TESPackage*& own = g_leadPackages[npc];
+		if (!own)
+		{
+			auto* model = static_cast<TESPackage*>(LookupFormByID(kEscortTemplateId));
+			if (!model || model->typeID != kFormType_TESPackage)
+			{
+				_WARNING("lead: escort package template %08X not found", kEscortTemplateId);
+				g_leadPackages.erase(npc);
+				return nullptr;
+			}
+			own = static_cast<TESPackage*>(model->CloneForm(false));
+			if (!own)
+			{
+				g_leadPackages.erase(npc);
+				return nullptr;
+			}
+			for (TESPackage::PackageAction* action : {&own->onBeginAction, &own->onEndAction, &own->onChangeAction})
+				*action = {};
+			_MESSAGE("lead: escort package %08X made for %08X", own->refID, npc);
+		}
+		// Fresh data, never the template's: the copy may share its pointers.
+		auto* location = TESPackage::LocationData::Create();
+		location->locationType = TESPackage::LocationData::kPackLocation_NearReference;
+		location->radius = 128;
+		location->object.refr = place;
+		own->location = location;
+		own->target = nullptr;
+		own->SetTarget(PlayerCharacter::GetSingleton());
+		return own;
+	}
+
+	const char* PackageName(UInt32 package)
+	{
+		return package == kFollowPlayerPackageId ? "follow" : package == kSleepPackageId ? "sleep"
+			: IsLeadPackage(package) ? "lead" : "stay";
+	}
+
+	// A leader who got there: back to following the player, and the companion is told.
+	void CheckArrivals()
+	{
+		for (auto it = g_leading.begin(); it != g_leading.end();)
+		{
+			const UInt32 npcRef = it->first;
+			TESObjectREFR* npc = fnvai::LivingActor(npcRef);
+			TESObjectREFR* place = fnvai::PlaceRef(it->second.place);
+			if (!place)
+				place = fnvai::LivingActor(it->second.place);
+			const bool sameSpace = npc && place && npc->parentCell && place->parentCell
+				&& (npc->parentCell == place->parentCell
+					|| (npc->parentCell->worldSpace && npc->parentCell->worldSpace == place->parentCell->worldSpace));
+			if (!sameSpace || GetDistance3D(npc, place) > kArrivedDistance)
+			{
+				++it;
+				continue;
+			}
+			const std::string name = it->second.name;
+			it = g_leading.erase(it);
+			_MESSAGE("%08X led the player to %s", npcRef, name.c_str());
+			Escort(npcRef, kFollowPlayerPackageId);
+			Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc);
+			g_bridge.Send({{"type", "lead_done"}, {"ref_id", npcRef}, {"place", name}});
+		}
 	}
 
 	void KeepFollowersFollowing()
@@ -419,6 +515,11 @@ namespace
 		g_followCheckedAt = now;
 		if (InterfaceManager::IsMenuVisible(kMenuType_Dialog))
 			return;  // talking through the game's dialogue runs a package of its own
+		// Behind a loading screen a follower is being carried through the door with the player, on a package
+		// of the game's own: handing them ours there fought it (Sunny into Freeside: loading stood for a minute).
+		if (InterfaceManager::IsMenuVisible(kMenuType_Loading))
+			return;
+		CheckArrivals();
 		for (auto it = g_escorted.begin(); it != g_escorted.end();)
 		{
 			TESForm* form = LookupFormByID(it->first);
@@ -440,6 +541,15 @@ namespace
 				++it;  // left behind in another cell, or fighting: the game's business for now
 				continue;
 			}
+			if (*(reinterpret_cast<const UInt8*>(actor) + kTeammateFlag))
+			{
+				// The player's teammate: hired through the game's own companion system or a mod
+				// (SunnySmilesCompanion.esp), whose follow, wait and door packages lead them now. Ours on top
+				// of those took turns with them (91000AE5, FF001FEA in the log); theirs is following too.
+				g_offPackage.erase(it->first);
+				++it;
+				continue;
+			}
 			TESPackage* running = actor->baseProcess->GetCurrentPackage();
 			if (running && running->refID == it->second)
 			{
@@ -453,8 +563,7 @@ namespace
 				char line[48];
 				sprintf_s(line, "AddScriptPackage %08X", it->second);
 				_MESSAGE("%08X dropped their %s package (running %08X now): given it back", it->first,
-					it->second == kFollowPlayerPackageId ? "follow" : it->second == kSleepPackageId ? "sleep" : "stay",
-					running ? running->refID : 0);
+					PackageName(it->second), running ? running->refID : 0);
 				Run(line, actor);
 			}
 			++it;
@@ -482,8 +591,10 @@ namespace
 	void SaveFollowers(void*)
 	{
 		g_serialization->OpenRecord(kFollowersRecord, 1);
-		for (const auto& [refId, package] : g_escorted)
+		for (const auto& [refId, held] : g_escorted)
 		{
+			// A leader's own package is gone after loading: the save has them follow instead.
+			const UInt32 package = IsLeadPackage(held) ? kFollowPlayerPackageId : held;
 			g_serialization->WriteRecordData(&refId, sizeof(refId));
 			g_serialization->WriteRecordData(&package, sizeof(package));
 		}
@@ -492,6 +603,7 @@ namespace
 	void LoadFollowers(void*)
 	{
 		g_escorted.clear();
+		g_leading.clear();
 		UInt32 type = 0, version = 0, length = 0;
 		while (g_serialization->GetNextRecordInfo(&type, &version, &length))
 		{
@@ -512,6 +624,7 @@ namespace
 	void NewGameNoFollowers(void*)
 	{
 		g_escorted.clear();
+		g_leading.clear();
 	}
 
 	// The package the plugin keeps `refId` on, as the companion names it; null for nobody.
@@ -520,7 +633,8 @@ namespace
 		const auto it = g_escorted.find(refId);
 		if (it == g_escorted.end())
 			return nullptr;
-		return it->second == kFollowPlayerPackageId ? "follow" : it->second == kSleepPackageId ? "sleep" : "stay";
+		const char* name = PackageName(it->second);
+		return std::string_view(name) == "lead" ? "follow" : name;  // leading is travelling with the player too
 	}
 
 	fnvai::json EscortedList()
@@ -896,6 +1010,25 @@ namespace
 			Escort(npc->refID, kFollowPlayerPackageId);
 			return ReportAction(message, Run((std::string("AddScriptPackage ") + kFollowPlayerPackage).c_str(), npc));
 		}
+		else if (action == "lead")
+		{
+			// Only to a place the plugin itself offered (a door, a map marker) or someone alive nearby.
+			const UInt32 placeId = message.value("place_ref", 0u);
+			TESObjectREFR* place = fnvai::PlaceRef(placeId);
+			if (!place)
+				place = fnvai::LivingActor(placeId);
+			if (!place || place == npc)
+				return ReportAction(message, false, "no_such_place");
+			TESPackage* package = LeadPackage(npc->refID, place);
+			if (!package)
+				return ReportAction(message, false, "no_escort_package");
+			Escort(npc->refID, package->refID);
+			g_leading[npc->refID] = {place->refID, message.value("place", std::string())};
+			char line[48];
+			sprintf_s(line, "AddScriptPackage %08X", package->refID);
+			Run(line, npc);
+			return ReportAction(message, Run("EvaluatePackage", npc));
+		}
 		else if (action == "stay")
 		{
 			Escort(npc->refID, kStayHerePackageId);
@@ -1010,10 +1143,11 @@ namespace
 		}
 		else if (action == "give_caps")
 		{
+			// Only what they carry: "count" says how much that was, as it may be less than promised.
 			const int given = (std::min)(amount, fnvai::ItemCount(npc, kCaps));
 			if (given <= 0)
 				return ReportAction(message, false, "npc_has_no_caps");
-			return ReportAction(message, MoveCaps(npc, player, given));
+			return ReportAction(message, MoveCaps(npc, player, given), "", given);
 		}
 		else if (action == "take_caps")
 		{
@@ -1491,6 +1625,7 @@ bool Cmd_AISay_Execute(COMMAND_ARGS)
 		{"npc", fnvai::DescribeActor(target)},  // may be null: the companion picks someone nearby
 		{"nearby", fnvai::NearbyActors(g_scanRadius, kMaxNearby)},
 		{"bodies", fnvai::NearbyBodies(g_scanRadius, kMaxNearby)},
+		{"places", fnvai::NearbyPlaces(kPlaceRadius, kMaxPlaces)},
 		{"player", fnvai::DescribePlayer()},
 		{"inventory", fnvai::PlayerInventory(kMaxInventory)},
 		{"quests", fnvai::QuestStates()},

@@ -21,7 +21,7 @@ from ctypes import wintypes
 
 import numpy as np
 from .config import LLMConfig, VisionConfig
-from .llm import Endpoint, Rotation, log_failure, log_timing
+from .llm import Endpoint, Rotation, log_failure, log_timing, reply_text
 
 log = logging.getLogger(__name__)
 
@@ -180,7 +180,7 @@ class VisionModel:
             started = time.perf_counter()
             response = await endpoint.create(messages, 0.2, 200)
             log_timing("vision" + endpoint.tag, started, response)
-            return (response.choices[0].message.content or "").strip()
+            return reply_text(response, "models.vision.reasoning_effort")
 
         return await self._rotation.run("vision", ask)
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import faulthandler
 import logging
 import sys
 import webbrowser
@@ -35,6 +36,9 @@ def main() -> None:
     parser.add_argument("--no-vision", action="store_true", help="NPCs don't look at the game")
     args = parser.parse_args()
 
+    # A crash in native code (CUDA, the audio driver, ctranslate2) ends the process with no traceback:
+    # this prints every thread's Python stack and the Windows exception code first.
+    faulthandler.enable()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log_buffer = LogBuffer()
     logging.getLogger().addHandler(log_buffer)
@@ -52,10 +56,15 @@ def main() -> None:
                                 runtime.speech, log_buffer)
         if start_web(runtime.status, config.web.host, config.web.port) and config.web.open_browser:
             webbrowser.open(f"http://{config.web.host}:{config.web.port}")
+    log = logging.getLogger("fnvai")
     try:
         asyncio.run(serve(runtime, args.config))
+        log.warning("companion stopped: the server returned")
     except KeyboardInterrupt:
-        pass
+        log.info("companion stopped: Ctrl+C (or a console interrupt)")
+    except BaseException:
+        log.exception("companion stopped by an error")
+        raise
     finally:
         runtime.close()
 

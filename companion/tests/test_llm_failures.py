@@ -35,3 +35,28 @@ def test_known_failures_have_no_traceback(caplog):
     except KeyError as error:
         log_failure(log, "dialogue failed", error)
     assert caplog.records[-1].exc_info is not None
+
+
+def _response(content, finish_reason, reasoning=None):
+    from types import SimpleNamespace
+    message = SimpleNamespace(content=content, reasoning=reasoning)
+    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish_reason)],
+                           usage=SimpleNamespace(completion_tokens=200))
+
+
+def test_a_thinking_model_that_wrote_nothing_says_how_to_fix_it():
+    """From the game: qwen3-vl:8b on Ollama spent all 200 tokens thinking and "saw" an empty string, every time."""
+    import pytest
+
+    from fnvai.llm import reply_text
+
+    with pytest.raises(ModelError, match="models.vision.reasoning_effort: none"):
+        reply_text(_response("", "length"), "models.vision.reasoning_effort")
+    with pytest.raises(ModelError, match="empty reply"):
+        reply_text(_response(None, "stop"), "llm.reasoning_effort")
+    assert reply_text(_response("  a road at night  ", "stop"), "x") == "a road at night"
+    # It "saw" "A": the budget ran out one letter into the answer, after the thinking.
+    with pytest.raises(ModelError, match="hidden reasoning"):
+        reply_text(_response("A", "length", reasoning="The user wants me to describe..."), "x")
+    # A reply cut short without any thinking is still a reply.
+    assert reply_text(_response("Долгая дорога", "length"), "x") == "Долгая дорога"

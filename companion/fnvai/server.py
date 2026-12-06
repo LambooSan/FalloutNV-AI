@@ -39,6 +39,15 @@ log = logging.getLogger(__name__)
 
 CACHE_DIR = Path(__file__).resolve().parents[1] / "cache"
 
+def _caps_ru(count: int) -> str:
+    """"крышку", "крышки" or "крышек" after a number, as Russian wants it (the English text has none)."""
+    if count % 10 == 1 and count % 100 != 11:
+        return "крышку"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "крышки"
+    return "крышек"
+
+
 def in_party(actor: dict, following: set[int]) -> bool:
     """The player's teammates (Boone, ED-E) and whoever follows them: the player's company, not an audience
     that carries gossip back to town."""
@@ -70,6 +79,8 @@ NOTICES = {
     "old_companion": {"ru": "FNVAI: обновите компаньон (плагин {plugin}, компаньон {companion})",
                       "en": "FNVAI: update the companion (plugin {plugin}, companion {companion})"},
     "player_lacks_caps": {"ru": "Не хватает крышек", "en": "Not enough caps"},
+    "npc_short_of_caps": {"ru": "{name} отдаёт только {count} {caps}: больше нет",
+                          "en": "{name} hands over only {count} caps: that's all they have"},
     "player_lacks_item": {"ru": "У вас этого нет", "en": "You don't have that"},
     "player_wears_item": {"ru": "Это надето на вас: снимите, если хотите отдать",
                           "en": "You're wearing that: take it off to hand it over"},
@@ -80,12 +91,14 @@ _DEAL_DONE = {
     "sell": "Deal done: {player} paid {amount} caps and received {item} x{count}.",
     "give_item": "{player} received {item} x{count} from you.",
     "give_caps": "You handed {player} {amount} caps.",
+    "give_caps_short": "You promised {player} {promised} caps but had only {amount}: you handed over all you had.",
     "take_item": "{player} handed you {item} x{count}; you have it now.",
     "return_item": "You gave {player} back their {item} x{count}.",
     "eat_item": "You ate the {item}.",
     "drink_item": "You drank the {item}.",
     "treat": "You used your {item} on {target}.",
     "sleep": "You lay down to sleep.",
+    "lead": "You set off to lead {player} to {target}: you walk ahead, and wait if they fall behind.",
     "take_caps": "{player} paid you {amount} caps.",
     "make_peace": "The fight is over: you and everyone around stopped attacking {player}, and your people "
                   "no longer hold it against them.",
@@ -105,6 +118,7 @@ _DEAL_FAILED = {
     "npc_lacks_return": "You no longer had {item} to give back.",
     "skipped": "That didn't happen, because the step before it fell through.",
     "no_reputation": "Your word carries no weight with any group here.",
+    "no_such_place": "You couldn't lead {player} to {target} from here after all.",
 }
 
 
@@ -117,6 +131,16 @@ _PROMISE_HOURS = 1.0  # "keep it quiet" covers what this NPC alone heard this lo
 # The player hands something over without naming it: "Забирай", "держи", "ваша порция подана".
 _HANDING = re.compile(r"забира|держи|бери\b|берите|возьми|угоща|подан|аппетит|кушай|ешь\b|пей\b|выпей|\bна\b|"
                       r"\bhere\b|\btake it|\benjoy", re.IGNORECASE)
+
+
+_MAX_AID_HINTS = 15  # Whisper's prompt is short: the people's names come first
+
+
+def _aid_names(inventory: list | None) -> list[str]:
+    """Short names of the food, drink and medicine in the player's inventory, for speech recognition."""
+    names = [str(item.get("name") or "") for item in inventory or []
+             if isinstance(item, dict) and item.get("kind") == "aid" and int(item.get("count") or 0) > 0]
+    return [n for n in dict.fromkeys(names) if n and len(n) <= 24][:_MAX_AID_HINTS]
 
 
 @dataclass(frozen=True)
@@ -438,6 +462,8 @@ class GameSession:
             self._on_barter_done(message)
         elif kind == "exchange_done":
             self._on_exchange_done(message)
+        elif kind == "lead_done":
+            self._on_lead_done(message)
         elif kind == "look_around":
             await self._on_look_around(message)
         elif kind == "coop":
@@ -568,6 +594,9 @@ class GameSession:
         words = lore.speech_vocabulary(npc, self.language) if lore else [npc.get("name") or ""]
         # People standing around are likely to be named ("Труди, ..."): prime their names too.
         words = [a.get("name") or "" for a in message.get("nearby") or []][:6] + words
+        # And the food, drink and medicine the player carries, likely handed over: "ИРП" heard as "РП"
+        # found no ration, and the NPC took whatever another word looked like.
+        words += _aid_names(message.get("inventory"))
         words = list(dict.fromkeys(w for w in words if w))
         hint = ", ".join(words) + "." if words else ""
         looking, self._looking = self._looking, None
@@ -739,7 +768,8 @@ class GameSession:
         attackers = [a.get("name") for a in fighters if a.get("fighting_player") and a["ref_id"] != npc["ref_id"]]
         acting = asyncio.create_task(self._act(npc, player, fight, scene.audience,  # decided while voiced
                                                message.get("inventory"), attackers,
-                                               self._within_reach(npc, message)))
+                                               self._within_reach(npc, message),
+                                               places=self._places_for(npc, message)))
         await self._deliver(message, npc, answer)
         await acting
 
@@ -784,7 +814,7 @@ class GameSession:
     async def _act(self, npc: dict, player: dict | None, fight: bool = False,
                    audience: list[dict] | None = None, inventory: list | None = None,
                    attackers: list[str] | None = None, around_me: list[dict] | None = None,
-                   only: set[str] | None = None) -> None:
+                   only: set[str] | None = None, places: dict[str, int] | None = None) -> None:
         """`audience`: who heard the exchange (npc first); they are the witnesses of any rumour.
         `inventory`: what the player carries (from the plugin), for things handed over.
         `attackers`: names of others around who are fighting the player. `around_me`: others close by
@@ -801,7 +831,7 @@ class GameSession:
                                                   self._dialogue.recent_lines(npc), fight, context.actions,
                                                   self._carried(inventory, npc, player_name),
                                                   attackers, alone, (player or {}).get("female"),
-                                                  [a["name"] for a in around_me or []], only)
+                                                  [a["name"] for a in around_me or []], only, list(places or {}))
         except Exception as error:
             log_failure(log, "choosing an action failed", error)
             return
@@ -831,9 +861,9 @@ class GameSession:
                 if c.action == "sleep":
                     self._actions.fell_asleep(key, hours)
                     self._actions.resting.pop(key, None)
-                elif c.action in ("follow", "stay", "stop", "attack") and key in self._actions.asleep:
+                elif c.action in ("follow", "lead", "stay", "stop", "attack") and key in self._actions.asleep:
                     rested = self._actions.woke_up(key, hours) >= RESTED_HOURS  # woken and told what to do
-                elif c.action in ("follow", "stop", "attack") and key in self._actions.resting:
+                elif c.action in ("follow", "lead", "stop", "attack") and key in self._actions.resting:
                     rested = hours - self._actions.resting.pop(key) >= REST_STOP_HOURS  # end of a rest stop
                 if c.action == "stay":
                     self._actions.resting[key] = hours
@@ -845,6 +875,9 @@ class GameSession:
             elif c.action in ("eat_item", "drink_item"):
                 steps.append(({"action": "consume", "target": npc["ref_id"], "item": c.item.key,
                                "idle": "eat" if c.action == "eat_item" else "drink"}, _Step(c, player_name)))
+            elif c.action == "lead":
+                steps.append(({"action": "lead", "place_ref": (places or {}).get(c.target, 0), "place": c.target},
+                              _Step(c, player_name)))
             elif c.action == "treat":
                 # From the companion's own pack, used up with its usual effect on whoever it was meant for.
                 target = patients.get(c.target, PLAYER_REF) if c.target else PLAYER_REF
@@ -900,7 +933,8 @@ class GameSession:
                 result = {"ok": False, "reason": "skipped"}
             ok = bool(result.get("ok"))
             await self._on_action_result({"ref_id": ref, "action": action.get("action"), "ok": ok,
-                                          "reason": result.get("reason") or ""})
+                                          "reason": result.get("reason") or "",
+                                          **({"count": result["count"]} if "count" in result else {})})
 
     def _carried(self, inventory: list | None, npc: dict, player_name: str) -> list:
         """What of the player's the NPC may take: named in the player's last lines. "Забирай" names nothing:
@@ -950,6 +984,14 @@ class GameSession:
                     self._dialogue.note_all(step.witnesses, step.done.format(**values))
                 return
             template = _DEAL_DONE.get(choice.action)
+            given = message.get("count")
+            if choice.action == "give_caps" and isinstance(given, int) and 0 < given < choice.amount:
+                # They promised more than they carry: the game handed over what they had, and so they know.
+                values.update(promised=choice.amount, amount=given)
+                template = _DEAL_DONE["give_caps_short"]
+                log.info("%s promised %d caps but had only %d", ref, choice.amount, given)
+                await self.notice("npc_short_of_caps", name=self._seen_alive.get(ref, "?"), count=given,
+                                  caps=_caps_ru(given))
             if self._actions is not None and choice.item is not None:
                 if choice.action == "take_item":
                     self._actions.handed(ref, choice.item.name, choice.item.key, choice.count, choice.item.kind)
@@ -967,6 +1009,34 @@ class GameSession:
             template = _DEAL_FAILED.get(reason)
         if template:
             self._dialogue.note(ref, template.format(**values))
+
+    def _on_lead_done(self, message: dict) -> None:
+        """An NPC who led the player somewhere got there: they follow the player from now on."""
+        ref, place = message.get("ref_id"), message.get("place") or "the place"
+        if not ref:
+            return
+        log.info("%s led %s to %s", self._seen_alive.get(ref, ref), self._player_name, place)
+        self._dialogue.note(ref, f"You led {self._player_name} to {place}: you are there now, and you stay "
+                                 f"with {self._player_name}, following them.")
+
+    def _places_for(self, npc: dict, message: dict) -> dict[str, int]:
+        """Where `npc` could lead the player: doors and map markers the plugin found around (by name), and
+        the people standing nearby. Not in a friend's co-op game: the escort would follow the host."""
+        if self.coop.get("role") == "friend":
+            return {}
+        if "places" not in message:
+            # A plugin from before `lead` sends no places at all (a newer one sends [] when there are none):
+            # it would answer unknown_action, and the model would ask for the same lead line after line.
+            return {}
+        places = {p["name"]: p["ref_id"] for p in message.get("places") or []
+                  if p.get("name") and p.get("ref_id")}
+        names = [a.get("name") for a in message.get("nearby") or []]
+        for actor in message.get("nearby") or []:
+            name = actor.get("name")
+            if (name and actor.get("ref_id") and actor["ref_id"] != npc["ref_id"] and names.count(name) == 1
+                    and actor.get("kind", "npc") == "npc" and name not in places):
+                places[name] = actor["ref_id"]
+        return places
 
     def _on_barter_done(self, message: dict) -> None:
         """The game's barter menu closed: tell the merchant what the player bought or sold there."""

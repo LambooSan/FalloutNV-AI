@@ -4,11 +4,13 @@
 
 #include "GameAPI.h"
 #include "GameData.h"
+#include "GameExtraData.h"
 #include "GameForms.h"
 #include "GameObjects.h"
 #include "GameEffects.h"  // after GameObjects.h: it needs MagicCaster / MagicTarget
 
 #include <algorithm>
+#include <unordered_map>
 #include <vector>
 
 namespace fnvai
@@ -688,6 +690,106 @@ namespace fnvai
 		if (!ref || !g_getActorValue || !g_getActorValue(ref, reinterpret_cast<void*>(code), nullptr, &result))
 			return 0;
 		return static_cast<int>(result);
+	}
+
+	namespace
+	{
+		// What a door or a map marker is called, for leading someone there; "" for anything else.
+		std::string PlaceName(TESObjectREFR* ref, TESObjectCELL* here, const char*& kind)
+		{
+			if (auto* teleport = static_cast<ExtraTeleport*>(ref->extraDataList.GetByType(kExtraData_Teleport)))
+			{
+				TESObjectREFR* other = teleport->data ? teleport->data->linkedDoor : nullptr;
+				TESObjectCELL* there = other ? other->parentCell : nullptr;
+				if (!there || there == here)
+					return {};
+				kind = "door";
+				std::string name = NameOf(there);
+				if (name.empty() && there->worldSpace)  // a door out to the open: named after the world
+					name = NameOf(reinterpret_cast<TESForm*>(there->worldSpace));
+				return name;
+			}
+			if (auto* marker = reinterpret_cast<ExtraMapMarker*>(ref->extraDataList.GetByType(kExtraData_MapMarker)))
+			{
+				if (!marker->data || !marker->data->fullName.name.m_data || !marker->data->fullName.name.m_dataLen)
+					return {};
+				kind = "marker";
+				return ToUtf8(marker->data->fullName.name.m_data);
+			}
+			return {};
+		}
+
+		// The player's cell, and in the open the cells around it (2 each way: what the game keeps loaded).
+		std::vector<TESObjectCELL*> CellsAround(TESObjectCELL* cell)
+		{
+			std::vector<TESObjectCELL*> cells;
+			if (!cell)
+				return cells;
+			TESWorldSpace* world = cell->worldSpace;
+			if (!world || !world->cellMap || !cell->cellData)
+			{
+				cells.push_back(cell);
+				return cells;
+			}
+			const SInt32 x = static_cast<SInt32>(cell->cellData->x), y = static_cast<SInt32>(cell->cellData->y);
+			for (SInt32 dx = -2; dx <= 2; ++dx)
+			{
+				for (SInt32 dy = -2; dy <= 2; ++dy)
+				{
+					const UInt32 key = (static_cast<UInt32>(x + dx) << 16) + (static_cast<UInt32>(y + dy) & 0xFFFF);
+					if (TESObjectCELL* found = world->cellMap->Lookup(key))
+						cells.push_back(found);
+				}
+			}
+			return cells;
+		}
+	}
+
+	json NearbyPlaces(float maxDistance, UInt32 maxCount)
+	{
+		json places = json::array();
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (!player || !player->parentCell)
+			return places;
+		struct Place { float distance; TESObjectREFR* ref; const char* kind; };
+		std::unordered_map<std::string, Place> nearest;
+		for (TESObjectCELL* cell : CellsAround(player->parentCell))
+		{
+			for (auto it = cell->objectList.Begin(); !it.End(); ++it)
+			{
+				TESObjectREFR* ref = it.Get();
+				if (!ref || ref->IsDeleted() || (ref->flags & 0x800))  // 0x800: disabled
+					continue;
+				const char* kind = "";
+				const std::string name = PlaceName(ref, player->parentCell, kind);
+				if (name.empty())
+					continue;
+				const float distance = GetDistance3D(player, ref);
+				if (distance > maxDistance)
+					continue;
+				auto found = nearest.find(name);
+				if (found == nearest.end() || distance < found->second.distance)
+					nearest[name] = {distance, ref, kind};
+			}
+		}
+		std::vector<std::pair<std::string, Place>> sorted(nearest.begin(), nearest.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.distance < b.second.distance; });
+		for (const auto& [name, place] : sorted)
+		{
+			if (places.size() >= maxCount)
+				break;
+			places.push_back({{"ref_id", place.ref->refID}, {"name", name}, {"kind", place.kind},
+				{"distance", static_cast<int>(place.distance)}});
+		}
+		return places;
+	}
+
+	TESObjectREFR* PlaceRef(UInt32 refId)
+	{
+		TESForm* form = LookupFormByID(refId);
+		if (!form || (form->typeID != kFormType_TESObjectREFR))
+			return nullptr;
+		return static_cast<TESObjectREFR*>(form);
 	}
 
 	json NearbyActors(float maxDistance, UInt32 maxCount)

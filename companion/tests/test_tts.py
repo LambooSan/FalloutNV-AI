@@ -247,7 +247,7 @@ def test_qwen_in_process_builds_each_voice_once_and_names_the_language(tmp_path)
 
     reference = tmp_path / "fnv_maleuniquedocmitchell.wav"
     sf.write(reference, np.zeros(24000 * 4, dtype=np.float32), 24000)
-    engine = QwenEngine(temperature=0.8)
+    engine = QwenEngine(temperature=0.8, clone="icl")
     engine._model = model = FakeQwenModel()
     engine._languages = {name.lower(): name for name in model.get_supported_languages()}
     engine.transcriber = FakeRecognizer("Ну что, малыш, как самочувствие?")
@@ -307,7 +307,7 @@ def test_qwen_runs_with_cuda_graphs_when_faster_qwen3_tts_is_there(tmp_path, mon
     sf.write(reference, np.zeros(24000, dtype=np.float32), 24000)
     reference.with_suffix(".txt").write_text("Чем могу помочь?", encoding="utf-8")
 
-    engine = QwenEngine(device="cuda")
+    engine = QwenEngine(device="cuda", clone="icl")
     engine.load()
     assert engine.faster and engine._model.warm  # graphs captured at load, not on the first line
     assert FakeFaster.loaded[-1][1]["attn_implementation"] == "sdpa"
@@ -322,6 +322,114 @@ def test_qwen_runs_with_cuda_graphs_when_faster_qwen3_tts_is_there(tmp_path, mon
     assert QwenEngine(device="cpu")._faster() is None  # CUDA graphs need a GPU
     with pytest.raises(ValueError):
         QwenEngine(backend="fastest")
+
+
+def test_qwen_can_clone_only_the_timbre_and_needs_no_words_for_it(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from fnvai.tts import QwenEngine
+
+    monkeypatch.setitem(sys.modules, "faster_qwen3_tts", types.SimpleNamespace(FasterQwen3TTS=FakeFaster))
+    reference = tmp_path / "fnv_femaleadult01default.wav"
+    sf.write(reference, np.zeros(24000, dtype=np.float32), 24000)  # no .txt: nobody has heard its words
+    voice = Voice("FemaleAdult01Default", True, reference)
+
+    engine = QwenEngine(device="cuda", clone="xvec")
+    engine.transcriber = FakeRecognizer("never asked")
+    engine.load()
+    engine.synthesize("Привет.", voice, "ru")
+    assert engine._model.generated[-1][3:] == ("", {"xvec_only": True, "max_new_tokens": 2048, "temperature": 0.7})
+    assert engine.transcriber.heard == 0
+
+    plain = QwenEngine(device="cpu", backend="plain", clone="xvec")
+    plain._model = model = FakeQwenModel()
+    plain._languages = {name.lower(): name for name in model.get_supported_languages()}
+    plain.synthesize("Привет.", voice, "ru")
+    assert model.prompts == [(str(reference.resolve()), "", True)]
+    with pytest.raises(ValueError):
+        QwenEngine(clone="both")
+
+
+class FakeSpeaker:
+    """qwen_tts's inner model: the speaker encoder. The reference (silence) is [1, 0]; each reply's
+    opening gets the next of `likeness` (its cosine to the reference)."""
+
+    def __init__(self, likeness):
+        self.likeness, self.heard = list(likeness), []
+
+    def extract_speaker_embedding(self, audio, sr):
+        assert sr == 24000
+        if not np.any(audio):
+            return np.array([1.0, 0.0])
+        self.heard.append(audio.size / sr)
+        cos = self.likeness.pop(0)
+        return np.array([cos, np.sqrt(1 - cos * cos)])
+
+
+class TalkativeFaster(FakeFaster):
+    """Replies long enough for the guard to hear: 4 s, or four 1 s pieces when streamed."""
+    likeness = ()
+
+    def __init__(self):
+        super().__init__()
+        self.model.model = FakeSpeaker(type(self).likeness)
+
+    def generate_voice_clone(self, text, language, ref_audio, ref_text, **generation):
+        self.generated.append((text, language, ref_audio, ref_text, generation))
+        return [np.ones(OUTPUT_RATE * 4, dtype=np.float32) * 0.5], OUTPUT_RATE
+
+    def generate_voice_clone_streaming(self, text, language, ref_audio, ref_text, chunk_size, **generation):
+        self.generated.append((text, language, ref_audio, ref_text, generation))
+        for _ in range(4):
+            yield np.ones(OUTPUT_RATE, dtype=np.float32) * 0.5, OUTPUT_RATE, {}
+
+
+def _guarded_engine(tmp_path, monkeypatch, likeness):
+    import sys
+    import types
+
+    from fnvai.tts import QwenEngine
+
+    TalkativeFaster.likeness = likeness
+    monkeypatch.setitem(sys.modules, "faster_qwen3_tts", types.SimpleNamespace(FasterQwen3TTS=TalkativeFaster))
+    reference = tmp_path / "fnv_femaleadult01default.wav"
+    sf.write(reference, np.zeros(24000, dtype=np.float32), 24000)
+    reference.with_suffix(".txt").write_text("Чем могу помочь?", encoding="utf-8")
+    engine = QwenEngine(device="cuda")
+    engine.load()
+    return engine, Voice("FemaleAdult01Default", True, reference)
+
+
+def test_qwen_draws_a_reply_again_when_its_opening_runs_off_the_voice(tmp_path, monkeypatch):
+    """icl keeps the actor's manner, but Sunny's "Ох, и ты туда же!" came out high and 0.95 like her."""
+    engine, voice = _guarded_engine(tmp_path, monkeypatch, [0.95, 0.98])
+    audio = engine.synthesize("Ох, и ты туда же!", voice, "ru")
+    assert audio.size == OUTPUT_RATE * 4
+    tries = engine._model.generated
+    assert len(tries) == 2 and all(t[3] == "Чем могу помочь?" and "xvec_only" not in t[4] for t in tries)
+
+    engine, voice = _guarded_engine(tmp_path, monkeypatch, [0.95, 0.93])
+    engine.synthesize("Ох, и ты туда же!", voice, "ru")
+    tries = engine._model.generated
+    assert len(tries) == 3 and tries[-1][4].get("xvec_only")  # icl twice, then the timbre alone
+
+    engine, voice = _guarded_engine(tmp_path, monkeypatch, [0.99])
+    engine.synthesize("Ох, и ты туда же!", voice, "ru")
+    assert len(engine._model.generated) == 1
+
+
+def test_a_streamed_reply_plays_only_once_its_opening_sounds_like_the_voice(tmp_path, monkeypatch):
+    engine, voice = _guarded_engine(tmp_path, monkeypatch, [0.95, 0.98])
+    pieces = list(engine.stream("Ох, и ты туда же!", voice, "ru"))
+    # The run-off opening never played; the second go's first 3 s came as one, then the rest as it came.
+    assert [p.size / OUTPUT_RATE for p in pieces] == [3.0, 1.0]
+    assert len(engine._model.generated) == 2
+    assert engine._model.model.model.heard == [3.0, 3.0]
+
+    engine, voice = _guarded_engine(tmp_path, monkeypatch, [])
+    engine._guard = 0  # off: plays as it comes, nothing heard
+    assert [p.size / OUTPUT_RATE for p in engine.stream("Да.", voice, "ru")] == [1.0] * 4
 
 
 def test_qwen_in_process_takes_its_own_device_over_the_shared_one():

@@ -2,6 +2,8 @@
 
 How the parts fit, who owns which data, and how they talk. Read this before adding a message, an NPC action or anything the companion keeps; the rules below are what keeps one player's game, several co-op games and the companion from disagreeing about the world.
 
+Diagrams of the parts and of one conversation, step by step: [docs/architecture.html](docs/architecture.html) (open it in a browser).
+
 ## Parts
 
 ```
@@ -21,6 +23,18 @@ How the parts fit, who owns which data, and how they talk. Read this before addi
 | [companion/](companion/) | one PC or a VPS | Python process: speech recognition, language models, lore, memory, rumours, voices, choosing actions. Serves one or several games. |
 | `fnvai relay` ([relay.py](companion/fnvai/relay.py)) | a friend's PC | stands in for the companion on 127.0.0.1: records the friend's microphone, grabs frames, writes voice clips; models run on the companion. |
 | [NewVegasCoop-FNAI/](NewVegasCoop-FNAI/) `NVCoop.dll` | optional | fork of New Vegas Co-op with a read-only API ([NVCoopApi.h](NewVegasCoop-FNAI/include/NVCoopApi.h)). Co-op never depends on FNVAI; FNVAI uses co-op when it is there. |
+
+## Model settings
+
+The panel has five model settings ([config.py](companion/fnvai/config.py) `MODEL_ROLES`). **Default** is called by nothing: each of the four roles takes from it every field it leaves empty, so one model can do everything. A role with a model or address of its own doesn't take Default's rotation; one with an address of its own doesn't take its key. A model preset replaces the whole `models:` section.
+
+| Setting (panel) | config.yaml | Called by | When / loaded |
+|---|---|---|---|
+| Default («Основная») | `models.default` (older `llm:`) | nobody directly | - |
+| Characters and replies | `models.dialogue` | `Dialogue`: replies, bystanders chiming in, retries, memory gists; `initiative` openers go through it | always; logged at start, kept loaded by `model_loader` |
+| Actions | `models.actions` | `ActionPicker` after each reply: actions, the rumour (`rumors` has no model of its own) and `secret`, in one JSON | `actions_enabled`, not `--mock` |
+| Vision | `models.vision` | `VisionModel`: the frame grabbed at push-to-talk | `vision.enabled`, not `--no-vision` / `--mock`; must accept images |
+| World knowledge («Знания о мире») | `models.lore` | `web.ask_lore_model`: the Characters page's draft / rewrite of an NPC's bio | only on that button: not in `roles_in_use`, so not logged at start and not loaded by `model_loader`; at least 1500 tokens, 120 s, temperature at most 0.7 |
 
 ## Who owns what
 
@@ -54,7 +68,7 @@ Where an NPC action asked for in a friend's game runs:
 
 | Action | Runs in |
 |---|---|
-| `follow`, `stay`, `sleep`, `stop`, `rest_up` | the host's game (the NPC's package). A follower follows the host's character. |
+| `follow`, `lead`, `stay`, `sleep`, `stop`, `rest_up` | the host's game (the NPC's package). A follower follows the host's character. `lead` is offered only in the host's own game: its escort package waits for the host's character. |
 | `attack`, `make_peace` | the host's game, against / with the friend's stand-in there (`target_player`), the scene around the NPC (`around_npc`) |
 | `give_item`, `return_item`, `give_caps`, `sell`, `take_item`, `take_caps`, `consume` | split: the NPC's half in the host's game (`npc_hand` / `npc_get`, or `consume` on an NPC), the friend's half in theirs (`player_hand` / `player_get` / `player_eat`); the second half moves exactly the `count` the first reported |
 | `trade`, `share`, `vouch`, `forgive`, `denounce`, anything new | the friend's game: co-op keeps trade screens and reputation in step itself |
@@ -80,14 +94,17 @@ Newline-delimited JSON over TCP, one UTF-8 object per line, both ways; lines up 
 |---|---|---|
 | `hello` | `protocol`, `plugin_version`, `language_probe`, `data_dir`, `audio`, `coop` (+ `token`, `relay` from a relay) | on every (re)connect |
 | `coop` | `state`: `loaded`, `api`, `role`, `me`, `players` | the co-op session changed, and after reconnecting |
-| `player_say` | `request_id`, `text`, `npc`, `nearby`, `bodies`, `player`, `inventory`, `quests`, `window` | console `AISay` |
+| `player_say` | `request_id`, `text`, `npc`, `nearby`, `bodies`, `places`, `player`, `inventory`, `quests`, `window` | console `AISay` |
 | `ptt_start` / `ptt_stop` | as `player_say` (+ `frame` / `audio` from a relay) | push-to-talk pressed / released |
 | `look_around` | `nearby`, `bodies`, `player`, `quests` | every few seconds while nobody talks |
+
+`places` (optional, newer plugins): doors (named after where they lead) and map markers in the player's cell and the cells around, nearest first, one per name: `ref_id`, `name`, `kind` (`door` / `marker`), `distance`. The `lead` action takes `place_ref` (one of these, or a living actor nearby) and `place` (its name).
 
 A quest in `quests` carries `key`, `done` (stages done), `completed`, `running`, `objectives` (Pip-Boy ones) and `stage` (where it is now, GetStage; optional, newer plugins).
 | `game_loaded` | `player`, `escorted` | a save was loaded |
 | `action_result` | `ref_id`, `action`, `ok`, `reason` (+ `step_id`, `count`) | after each NPC action step |
 | `barter_done` / `exchange_done` | `ref_id`, what changed hands | the game's barter / container screen closed |
+| `lead_done` | `ref_id`, `place` | an NPC leading the player got there; they follow the player from now on |
 
 An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `distance`, `location`, `factions`, combat and health state, `teammate`, `follows_player`, `escort` (`follow` / `stay` / `sleep` / null: the plugin's own package on them, the world's word), in a friend's co-op game `host_ref`, and on another co-op player's stand-in `coop_player` (their id; optional, older plugins don't send it).
 
