@@ -31,8 +31,12 @@ DESCRIPTIONS = {
             "(you'll sit if there's a seat nearby). Not for leaving, and not when {player} told you to stop "
             "following them or leave them alone: agreeing to that is stop, even if you say you'll stand here. "
             "Only about you yourself: inviting {player} to sit down or stay (\"присаживайся\") is none.",
-    "sleep": "Lie down in a bed right here and go to sleep, now: you just agreed to turn in or take a nap. "
-             "You sleep until {player} wakes you or tells you to come along.",
+    "sleep": "Lie down and go to sleep right here, now: you just agreed to turn in or take a nap. In a bed if "
+             "one is near, else on your bedroll on the ground. You sleep until {player} wakes you or tells you "
+             "to come along.",
+    "campfire": "Make a campfire right here and sit down by it to rest: you just agreed to make camp, stop for "
+                "the night or take a break by a fire, now (\"I'll get a fire going\"). {player} can cook on it. "
+                "Not for only talking about camping later.",
     "lead": "Walk ahead and lead {player} to a place or a person from the list below (set target): you just "
             "agreed to show them the way there, now (\"come on, it's this way\", \"follow me\"). You go first and "
             "wait if they fall behind. Not for telling the way in words, and not for a place not on the list.",
@@ -83,6 +87,8 @@ DESCRIPTIONS = {
     "denounce": "Tell your people what {player} did wrong: you just said everyone will hear of it. "
                 "Their infamy with your people grows.",
 }
+# What the NPC is told to do with themselves: follow, wait, turn in, leave, fight.
+ORDERS = ("follow", "lead", "stay", "sleep", "campfire", "stop", "attack")
 # Talking to your people about the player: once per NPC, or one chat would be a fame farm.
 REPUTATION_ACTIONS = ("vouch", "forgive", "denounce")
 
@@ -160,12 +166,13 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
                       fight: bool = False, staying: bool = False, spoken: set[str] | None = None,
                       custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
                       returnable: list[Good] | None = None, kit: list[Good] | None = None,
-                      places: list[str] | None = None) -> list[str]:
+                      places: list[str] | None = None, campfire: bool = False) -> list[str]:
     """`fight`: the NPC or someone around is fighting the player right now. `following` / `staying`:
     the NPC is travelling with the player / waiting where the player left them. `spoken`: reputation
     actions this NPC already took. `custom`: the lore's own actions this NPC offers. `carried`: what the
     player carries and could hand over. `returnable`: what the player handed this NPC earlier. `kit`: the
-    medicine, food and drink a companion carries to patch the player up with."""
+    medicine, food and drink a companion carries to patch the player up with. `campfire`: a fire can be
+    lit here (outdoors, none burning yet, a plugin that can)."""
     actions = ["none"]
     if not following:
         actions.append("follow")
@@ -177,6 +184,8 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
         actions.append("lead")
     if not fight and npc.get("kind", "npc") == "npc" and not npc.get("sleeping"):
         actions.append("sleep")
+        if campfire and condition.travels_with_player(npc):
+            actions.append("campfire")
     if fight or standing.grudges(npc) & {"attacked", "murdered"}:
         actions.append("make_peace")
     if not (npc.get("fighting_player") or npc.get("in_combat")):
@@ -604,6 +613,7 @@ class Actions:
         self.asleep: dict[int, tuple[float, tuple[bool, bool]]] = {}
         self.woke: dict[int, float] = {}  # ref -> game hours they last got up: how long they've been awake
         self.resting: dict[int, float] = {}  # ref -> game hours they sat down to wait (a rest stop)
+        self.by_fire: dict[int, float] = {}  # ref -> game hours they sat down by a campfire
 
     def use(self, picker: ActionPicker) -> None:
         """Another model from now on (config.yaml was saved); who follows whom stays."""
@@ -618,9 +628,22 @@ class Actions:
         self.asleep.clear()
         self.woke.clear()
         self.resting.clear()
+        self.by_fire.clear()
 
     def fell_asleep(self, ref: int, hours: float, before: tuple[bool, bool] | None = None) -> None:
         self.asleep[ref] = (hours, before or self._before.get(ref, (ref in self.following, ref in self.staying)))
+
+    def fire_rest(self, ref: int, hours: float) -> float:
+        """How many hours of tiredness sitting by the fire has taken off `ref` so far."""
+        start = self.by_fire.get(ref)
+        return 0.0 if start is None else max(0.0, hours - start) * condition.FIRE_REST_RATE
+
+    def left_fire(self, ref: int, hours: float) -> None:
+        """Up from the fire: the rest they had there counts, as if they had got up from bed a little later."""
+        rest = self.fire_rest(ref, hours)
+        self.by_fire.pop(ref, None)
+        if rest and ref in self.woke:
+            self.woke[ref] = min(hours, self.woke[ref] + rest)
 
     def woke_up(self, ref: int, hours: float) -> float:
         """They are up (by themselves or told to): back to what they did before lying down, unless the
@@ -652,7 +675,9 @@ class Actions:
         """The game couldn't do it (a follow, stay or sleep): they still do what they did before."""
         if action == "sleep":
             self.asleep.pop(ref, None)
-        if action in ("follow", "lead", "stay", "sleep", "stop", "attack") and ref in self._before:
+        if action == "campfire":
+            self.by_fire.pop(ref, None)
+        if action in ORDERS and ref in self._before:
             following, staying = self._before.pop(ref)
             (self.following.add if following else self.following.discard)(ref)
             (self.staying.add if staying else self.staying.discard)(ref)
@@ -669,7 +694,8 @@ class Actions:
                      custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
                      attackers: list[str] | None = None, alone: bool = False,
                      player_female: bool | None = None, party: list[str] | None = None,
-                     only: set[str] | None = None, places: list[str] | None = None) -> Decision:
+                     only: set[str] | None = None, places: list[str] | None = None,
+                     campfire: bool = False) -> Decision:
         """`party`: names of others travelling with the player nearby (a dog too), whom treat may go to.
         `only`: the actions that fit what the NPC brought up themselves (besides "none")."""
         ref = npc["ref_id"]
@@ -681,7 +707,7 @@ class Actions:
         returnable = self.returnable(ref)
         kit = companion_kit(npc) if ref in self.following or condition.travels_with_player(npc) else []
         actions = available_actions(npc, merchant, ref in self.following, goods, fight, ref in self.staying,
-                                    self.spoken.get(ref), custom, carried, returnable, kit, places)
+                                    self.spoken.get(ref), custom, carried, returnable, kit, places, campfire)
         if only is not None:
             actions = [a for a in actions if a == "none" or a in only]
             if actions == ["none"]:
@@ -700,12 +726,12 @@ class Actions:
                              and not _caps_unasked(c, conversation, player_name, npc)], rumor,
                         decision.secret)
         for choice in decision.choices:
-            if choice.action in ("follow", "lead", "stay", "sleep", "stop", "attack"):
+            if choice.action in ORDERS:
                 self._before[ref] = (ref in self.following, ref in self.staying)
             if choice.action in ("follow", "lead"):
                 self.following.add(ref)
                 self.staying.discard(ref)
-            elif choice.action in ("stay", "sleep"):  # asleep in a bed here: waits here too, in a way
+            elif choice.action in ("stay", "sleep", "campfire"):  # in bed or by the fire: waits here too
                 self.staying.add(ref)
                 self.following.discard(ref)
             elif choice.action in ("stop", "attack"):

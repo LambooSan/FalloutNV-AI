@@ -509,6 +509,39 @@ def test_co_op_state_follows_the_session_and_an_old_plugin_hello():
     assert session.coop["role"] == "host" and len(session.coop["players"]) == 2
 
 
+def test_a_campfire_can_be_lit_outdoors_with_none_burning_and_tiredness_counts_the_rest_by_it():
+    from fnvai.server import GameSession
+
+    session = GameSession(Runtime(Config(), Dialogue(MockModel(), history_turns=8)), writer=None)
+    outside = {"name": "Курьер", "game_hours": 120.0, "location": {"interior": False}, "campfire": None}
+    assert session._campfire_possible(outside)
+    assert not session._campfire_possible({**outside, "campfire": 300.0})  # one burns right here
+    assert session._campfire_possible({**outside, "campfire": 3000.0})  # that one is far off
+    assert not session._campfire_possible({**outside, "location": {"interior": True}})
+    assert not session._campfire_possible({k: v for k, v in outside.items() if k != "campfire"})  # old plugin
+    session._on_coop({"loaded": True, "api": True, "role": "friend", "me": 1, "players": []})
+    assert session._campfire_possible(outside)  # lit in the host's game, a copy shown in the friend's
+
+    from fnvai.actions import Actions
+
+    actions = session._runtime.actions = Actions(None)
+    actions.woke[7], actions.by_fire[7] = 100.0, 116.0
+    sunny = {"ref_id": 7, "name": "Санни", "kind": "npc"}
+    session._mark_awake({"player": outside, "nearby": [sunny]})
+    assert sunny["by_fire"] and sunny["awake_hours"] == 18.0  # 20 hours up, 4 of them by the fire
+
+
+def test_an_npc_who_found_no_bed_knows_they_sleep_on_their_bedroll():
+    from fnvai.server import GameSession
+
+    session = GameSession(Runtime(Config(), Dialogue(MockModel(), history_turns=8)), writer=None)
+    noted = []
+    session._dialogue.note = lambda ref, text: noted.append((ref, text))
+    session._on_bedroll_laid({"type": "bedroll_laid", "ref_id": 7})
+    session._on_bedroll_laid({"type": "bedroll_laid"})  # no one named: nothing to tell
+    assert len(noted) == 1 and noted[0][0] == 7 and "bedroll" in noted[0][1]
+
+
 async def test_an_npc_who_promised_more_caps_than_they_had_knows_it_and_the_player_is_told():
     from fnvai.actions import Choice
     from fnvai.server import GameSession, _Step

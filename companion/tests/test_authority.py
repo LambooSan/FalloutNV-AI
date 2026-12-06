@@ -157,3 +157,24 @@ async def test_turning_on_the_player_goes_into_the_npcs_history_where_it_happene
     notes = [h.text for h in session._dialogue.memory.lines(barton["ref_id"]) if h.speaker_ref == 0]
     assert notes[-1] == "The fight with Курьер is over: nobody is shooting now."
     assert len([n for n in notes if "opened fire" in n]) == 1  # once when it began, not on every report
+
+
+async def test_the_hosts_campfires_and_bedrolls_are_passed_on_to_a_friends_game_once_each_change():
+    runtime = _runtime()
+    players = [{"id": 0, "name": "Курьер"}, {"id": 1, "name": "Друг"}]
+    host = _session(runtime, {"loaded": True, "api": True, "role": "host", "me": 0, "players": players})
+    friend = _session(runtime, {"loaded": True, "api": True, "role": "friend", "me": 1, "players": players})
+    fire = {"ref": 0xFF000801, "base": 0x13E3FA, "space": 0xDA726, "x": 1.0, "y": 2.0, "z": 3.0, "angle": 90.0}
+
+    await host.handle({"type": "camp", "objects": [fire]})
+    assert friend._writer.messages[-1] == {"type": "camp_sync", "objects": [fire]}
+    sent = len(friend._writer.messages)
+    await friend._sync_camp()  # nothing new: nothing sent
+    await host.handle({"type": "camp", "objects": [fire]})
+    assert len(friend._writer.messages) == sent
+    friend._camp_sent = None  # a save loaded in the friend's game: the list goes again
+    await friend._sync_camp()
+    assert len(friend._writer.messages) == sent + 1
+    await host.handle({"type": "camp", "objects": []})  # it burnt out: the friend's copy goes too
+    assert friend._writer.messages[-1] == {"type": "camp_sync", "objects": []}
+    assert not any(m.get("type") == "camp_sync" for m in host._writer.messages)  # the host has the originals

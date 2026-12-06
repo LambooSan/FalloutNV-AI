@@ -29,7 +29,7 @@ class InitiativeConfig:
 DEATH, WEAPON, AILING, HURT, TIRED, RUMOR, RETURN, MEETING = range(8)
 # A companion speaking up about this may act on it too, but only in its own way: worried about the player,
 # they patch them up; hurt, they patch themselves up or sit down; tired, they sit down or turn in.
-ACTING = {AILING: {"treat"}, HURT: {"treat", "stay"}, TIRED: {"stay", "sleep"}}
+ACTING = {AILING: {"treat"}, HURT: {"treat", "stay"}, TIRED: {"stay", "sleep", "campfire"}}
 
 
 @dataclass
@@ -153,7 +153,7 @@ class Initiative:
                                     "now.", HURT, ailments=hurt)
             if mine:
                 return Opening(npc, f"You travel with {name}, and {mine[0].text}. Say so your own way: suggest "
-                                    "making camp or turning in for the night, or grumble about it.", TIRED,
+                                    "making camp (a campfire to rest by) or turning in for the night, or grumble about it.", TIRED,
                                ailments=mine)
         fresh = [r for r in rumors(npc) if (ref, r) not in self._raised]
         if fresh:

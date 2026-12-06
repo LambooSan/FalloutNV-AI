@@ -155,7 +155,7 @@ class Chorus:
 # keeps those screens in step itself), and so do word-of-mouth reputation changes (co-op passes them on).
 
 PLAYER_REF = 0x14
-IN_HOSTS_GAME = {"follow", "lead", "stay", "sleep", "stop", "rest_up", "attack", "make_peace"}
+IN_HOSTS_GAME = {"follow", "lead", "stay", "sleep", "campfire", "stop", "rest_up", "attack", "make_peace"}
 STEP_SECONDS = 15.0  # a game that doesn't report a step back by then didn't do it
 
 

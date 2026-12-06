@@ -26,7 +26,7 @@ from .llm import describe_failure, log_failure
 from .lore import CustomAction, parse_quest_states
 from .npcs import Catalog
 from .party import Chorus, Nearby, host_ref, run_shared, split_players, world_of
-from .condition import travels_with_player
+from .condition import FIRE_NEAR, travels_with_player
 from .memory import QuestNews
 from .quests import QuestBook, changes
 from .remote import MAX_LINE, decode_image, decode_pcm, is_loopback, token_matches
@@ -98,6 +98,7 @@ _DEAL_DONE = {
     "drink_item": "You drank the {item}.",
     "treat": "You used your {item} on {target}.",
     "sleep": "You lay down to sleep.",
+    "campfire": "You got a campfire going and sat down by it to rest; {player} can cook on it.",
     "lead": "You set off to lead {player} to {target}: you walk ahead, and wait if they fall behind.",
     "take_caps": "{player} paid you {amount} caps.",
     "make_peace": "The fight is over: you and everyone around stopped attacking {player}, and your people "
@@ -119,6 +120,9 @@ _DEAL_FAILED = {
     "skipped": "That didn't happen, because the step before it fell through.",
     "no_reputation": "Your word carries no weight with any group here.",
     "no_such_place": "You couldn't lead {player} to {target} from here after all.",
+    "indoors": "You can't make a campfire in here: it has to be outside.",
+    "fire_burning": "A campfire already burns right here, so you didn't make another one.",
+    "no_campfire": "You couldn't get a fire going after all.",
 }
 
 
@@ -202,6 +206,8 @@ class GameSession:
         self._seen_alive: dict[int, str] = {}  # ref -> name of NPCs seen alive this session
         self._known_dead: set[int] = set()  # a game of its own; in co-op the world's set (_dead)
         self.protocol = 0  # the plugin's protocol version, from its hello
+        self.camp: list[dict] | None = None  # campfires and bedrolls this game's plugin placed (its "camp")
+        self._camp_sent: list[dict] | None = None  # a friend's game: the host's camp as last passed on to it
         self.character = ""  # this game's player character, if its word on the world counts (see _world)
         self._fights: set[int] = set()  # NPCs (host's ids) attacking this player, as last reported
         self._line_quests: dict[str, None] = {}  # quests NPCs' own lines depend on, watched (oldest first)
@@ -411,6 +417,7 @@ class GameSession:
         if kind == "game_loaded":
             self._near.forget()
             self._fights.clear()
+            self._camp_sent = None  # a friend's game: its save has its own copies; the host's list goes again
         else:
             self._near.note(message)
         self._mark_generic(message)
@@ -464,6 +471,10 @@ class GameSession:
             self._on_exchange_done(message)
         elif kind == "lead_done":
             self._on_lead_done(message)
+        elif kind == "camp":
+            await self._on_camp(message)
+        elif kind == "bedroll_laid":
+            self._on_bedroll_laid(message)
         elif kind == "look_around":
             await self._on_look_around(message)
         elif kind == "coop":
@@ -831,7 +842,8 @@ class GameSession:
                                                   self._dialogue.recent_lines(npc), fight, context.actions,
                                                   self._carried(inventory, npc, player_name),
                                                   attackers, alone, (player or {}).get("female"),
-                                                  [a["name"] for a in around_me or []], only, list(places or {}))
+                                                  [a["name"] for a in around_me or []], only, list(places or {}),
+                                                  self._campfire_possible(player))
         except Exception as error:
             log_failure(log, "choosing an action failed", error)
             return
@@ -861,12 +873,17 @@ class GameSession:
                 if c.action == "sleep":
                     self._actions.fell_asleep(key, hours)
                     self._actions.resting.pop(key, None)
+                    self._actions.by_fire.pop(key, None)  # a night's sleep counts from waking, not the fire
                 elif c.action in ("follow", "lead", "stay", "stop", "attack") and key in self._actions.asleep:
                     rested = self._actions.woke_up(key, hours) >= RESTED_HOURS  # woken and told what to do
                 elif c.action in ("follow", "lead", "stop", "attack") and key in self._actions.resting:
                     rested = hours - self._actions.resting.pop(key) >= REST_STOP_HOURS  # end of a rest stop
-                if c.action == "stay":
+                if c.action in ("follow", "lead", "stop", "attack"):
+                    self._actions.left_fire(key, hours)
+                if c.action in ("stay", "campfire"):
                     self._actions.resting[key] = hours
+                    if c.action == "campfire" or self._fire_near(player):
+                        self._actions.by_fire[key] = hours
                 if rested:
                     steps.append(({"action": "rest_up"}, _Step(Choice("rest_up"), player_name)))
         for c in choices:
@@ -1010,6 +1027,38 @@ class GameSession:
         if template:
             self._dialogue.note(ref, template.format(**values))
 
+    async def _on_camp(self, message: dict) -> None:
+        """The campfires and bedrolls this game's plugin placed. In co-op the host's are passed on to the
+        friends' games, whose plugins put copies of them in the same spots (ARCHITECTURE.md)."""
+        self.camp = [o for o in message.get("objects") or [] if isinstance(o, dict)]
+        if self.coop.get("role") != "host" or self.world is None:
+            return
+        for session in list(self._runtime.sessions):
+            if session is not self and session.world == self.world and session.coop.get("role") == "friend":
+                await session._sync_camp()
+
+    async def _sync_camp(self) -> None:
+        """A friend's game gets the host's camp, when it has changed since it last got it."""
+        if self.coop.get("role") != "friend" or self.world is None:
+            return
+        host = next((s for s in list(self._runtime.sessions)
+                     if s is not self and s.world == self.world and s.coop.get("role") == "host"), None)
+        if host is None or host.camp is None or host.camp == self._camp_sent:
+            return
+        self._camp_sent = host.camp
+        log.info("co-op: %d campfire(s) and bedroll(s) of the host's passed on to %s's game", len(host.camp),
+                 self._player_name)
+        await self.send({"type": "camp_sync", "objects": host.camp})
+
+    def _on_bedroll_laid(self, message: dict) -> None:
+        """Told to sleep where no bed was, an NPC rolled out a bedroll on the ground and lay down on it."""
+        ref = message.get("ref_id")
+        if not ref:
+            return
+        log.info("%s found no bed: sleeps on a bedroll", self._seen_alive.get(ref, ref))
+        self._dialogue.note(ref, "There was no bed here, so you rolled out your bedroll on the ground and lay "
+                                 "down on it.")
+
     def _on_lead_done(self, message: dict) -> None:
         """An NPC who led the player somewhere got there: they follow the player from now on."""
         ref, place = message.get("ref_id"), message.get("place") or "the place"
@@ -1139,15 +1188,39 @@ class GameSession:
         log.info("quests moved on (%d) with %s along", len(news), ", ".join(a.get("name") or "?" for a in along.values()))
 
     def _mark_awake(self, message: dict) -> None:
-        """How long companions have been up, for their tiredness (condition.own_issues)."""
-        if self._actions is None or not self._actions.woke:
+        """How long companions have been up, for their tiredness (condition.own_issues), less what resting
+        by a campfire took off it; and who sits by one ("by_fire")."""
+        if self._actions is None or not (self._actions.woke or self._actions.by_fire):
             return
         hours = game_hours(message.get("player") or {})
         if hours is None:
             return
         for actor in [message.get("npc")] + list(message.get("nearby") or []):
-            if isinstance(actor, dict) and actor.get("ref_id") in self._actions.woke:
-                actor["awake_hours"] = max(0.0, hours - self._actions.woke[actor["ref_id"]])
+            if not isinstance(actor, dict) or not actor.get("ref_id"):
+                continue
+            ref = actor["ref_id"]
+            key = host_ref(actor) or ref
+            if key in self._actions.by_fire:
+                actor["by_fire"] = True
+            if key in self._actions.woke:
+                actor["awake_hours"] = max(0.0, hours - self._actions.woke[key] - self._actions.fire_rest(key, hours))
+
+    @staticmethod
+    def _fire_near(player: dict | None) -> bool:
+        """A campfire burns where the player is (the plugin reports the nearest one it lit)."""
+        near = (player or {}).get("campfire")
+        return isinstance(near, (int, float)) and near <= FIRE_NEAR
+
+    def _campfire_possible(self, player: dict | None) -> bool:
+        """Whether a companion could light a campfire here: outdoors, none burning close by already, and a
+        plugin that can (its report then carries "campfire", the nearest fire's distance or null). In a friend's
+        co-op game the fire is lit in the host's, and the friend's shows a copy of it (camp_sync)."""
+        player = player or {}
+        if "campfire" not in player:
+            return False
+        if (player.get("location") or {}).get("interior"):
+            return False
+        return not self._fire_near(player)
 
     async def _on_look_around(self, message: dict) -> None:
         """While nobody talks: someone near may speak to the player first (see initiative.py)."""
@@ -1156,6 +1229,7 @@ class GameSession:
             log.info("the plugin looks around: NPCs may speak up (initiative %s)",
                      "on" if self._config.initiative.enabled else "off in config")
         deaths = self._notice_deaths(message)
+        await self._sync_camp()
         await self._wake_sleepers(message)
         now = time.monotonic()
         if self._talking or self._push_to_talk is not None or not self._initiative.ready(now, self._last_line):

@@ -73,6 +73,13 @@ namespace fnvai
 	// reported with every actor as "escort", the game's own word on it (see ARCHITECTURE.md).
 	using EscortLookup = const char* (*)(UInt32 refId);
 	void SetEscortLookup(EscortLookup lookup);
+	// How far the player is from the nearest campfire a companion lit (the plugin's own, still burning):
+	// DescribePlayer's "campfire" (units; null: none around). Without a lookup the key is left out, which
+	// tells the companion this plugin can't light one.
+	using CampfireLookup = float (*)();
+	// GetSleeping on an actor: 0 awake, 1 about to sleep, 2 getting into bed, 3 asleep, 4 getting up; -1 unknown.
+	int SleepState(TESObjectREFR* ref);
+	void SetCampfireLookup(CampfireLookup lookup);
 	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,
 		ConditionEval sleeping);
 	std::vector<TESFaction*> FactionsOf(TESObjectREFR* ref);

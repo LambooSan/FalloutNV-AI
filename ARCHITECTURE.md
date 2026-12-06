@@ -68,10 +68,12 @@ Where an NPC action asked for in a friend's game runs:
 
 | Action | Runs in |
 |---|---|
-| `follow`, `lead`, `stay`, `sleep`, `stop`, `rest_up` | the host's game (the NPC's package). A follower follows the host's character. `lead` is offered only in the host's own game: its escort package waits for the host's character. |
+| `follow`, `lead`, `stay`, `sleep`, `campfire`, `stop`, `rest_up` | the host's game (the NPC's package). A follower follows the host's character. `lead` is offered only in the host's own game: its escort package waits for the host's character. A campfire or bedroll is placed in the host's world; the friend's game shows a copy (below). |
 | `attack`, `make_peace` | the host's game, against / with the friend's stand-in there (`target_player`), the scene around the NPC (`around_npc`) |
 | `give_item`, `return_item`, `give_caps`, `sell`, `take_item`, `take_caps`, `consume` | split: the NPC's half in the host's game (`npc_hand` / `npc_get`, or `consume` on an NPC), the friend's half in theirs (`player_hand` / `player_get` / `player_eat`); the second half moves exactly the `count` the first reported |
 | `trade`, `share`, `vouch`, `forgive`, `denounce`, anything new | the friend's game: co-op keeps trade screens and reputation in step itself |
+
+Campfires and bedrolls companions place are world objects co-op doesn't know of. The host's plugin reports what it placed and where (`camp`: base, cell or worldspace, position, angle) when that changes and every 30 s; the companion passes the host's list on to each friend's game in the same world (`camp_sync`, only when it changed, and again after the friend loads a save). The friend's plugin places a copy of each once its player is within ~8000 units, takes away copies of what is gone, and keeps the host-to-copy map in its co-save (`MIRR`). It accepts only the vanilla campfire and bedroll forms, nothing else.
 
 A new action must be placed in this table (`party.IN_HOSTS_GAME`, a split in `run_shared`, or the friend's game by default) before it ships.
 
@@ -130,6 +132,8 @@ An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `dist
 | indexes of the game's files, voice references | `companion/cache/*.json`, `cache/voices/` | built from the game, rebuilt if missing |
 | NPCs' own lines from the game | `companion/cache/line_book.json` | every dialogue line tied to one NPC, with its quest conditions ([lines.py](companion/fnvai/lines.py)); the game's text, kept only on the companion's computer |
 | who follows / waits / sleeps | the game's save (the plugin's serialization) | the world's; the companion only mirrors it |
+| bedrolls companions rolled out where no bed was (NPC, bedroll ref) | the game's save (record `BROL`) | rolled up (removed) once the NPC is off the sleep package |
+| campfires companions lit (ref, game hour lit) | the game's save (the plugin's serialization, record `CAMP`) | burn out and are removed after 10 game hours; who rests by one (`Actions.by_fire`) is the companion's timing, like `asleep` |
 | settings | `companion/config.yaml`, `keys.yaml`, `plugin/dist/FNVAI.ini` | not committed |
 
 ## Changing things: a checklist

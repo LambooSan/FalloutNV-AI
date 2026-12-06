@@ -73,6 +73,8 @@ def issues(player: dict | None) -> list[Issue]:
 
 TIRED_HOURS = 18   # awake this long, a companion wants to turn in
 NIGHT = (0, 5)     # from midnight to five, anyone on the road thinks of a camp
+FIRE_REST_RATE = 0.5  # an hour sitting by a campfire is worth half an hour's sleep against tiredness
+FIRE_NEAR = 1000.0    # units (~14 m): close enough to a campfire to sit by it
 
 
 def own_issues(npc: dict, clock: float | None = None) -> list[Issue]:
@@ -90,7 +92,7 @@ def own_issues(npc: dict, clock: float | None = None) -> list[Issue]:
     if isinstance(awake, (int, float)) and awake >= TIRED_HOURS:
         found.append(Issue("self:tired", 3 if awake >= 24 else 2,
                            f"you have been on your feet for {int(awake)} hours and are dead tired", True))
-    elif night and not npc.get("sleeping") and (awake is None or awake >= 10):
+    elif night and not npc.get("sleeping") and not npc.get("by_fire") and (awake is None or awake >= 10):
         found.append(Issue("self:tired", 2, "it is the middle of the night and you are tired", True))
     found.sort(key=lambda i: -i.level)
     return found
@@ -101,6 +103,9 @@ def describe_self(npc: dict, clock: float | None = None) -> list[str]:
     if not travels_with_player(npc):
         return []
     lines = [i.text[0].upper() + i.text[1:] + "." for i in own_issues(npc, clock)]
+    if npc.get("by_fire"):
+        lines.append("You are sitting by a campfire you made, resting: it warms you and takes the edge off "
+                     "your tiredness. Food can be cooked on it.")
     aid = [a for a in npc.get("aid") or [] if isinstance(a, dict) and a.get("name")]
     if aid:
         lines.append("In your own pack you carry: " + ", ".join(f"{a['name']} x{a.get('count', 1)}" for a in aid)

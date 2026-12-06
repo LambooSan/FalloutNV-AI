@@ -175,6 +175,34 @@ async def test_going_to_bed_and_an_order_the_game_could_not_carry_out():
     assert "sleep" not in available_actions({"kind": "npc"}, False, False, fight=True)
 
 
+async def test_making_camp_by_a_campfire_and_resting_by_it():
+    picker = FakePicker([Choice("follow")], [Choice("campfire")])
+    actions = Actions(picker)
+    sunny = {"ref_id": 7, "name": "Санни", "kind": "npc", "follows_player": True}
+    await actions.decide(sunny, False, [], "Курьер", ["Курьер: Пойдём?", "Санни: Пошли."])
+    await actions.decide(sunny, False, [], "Курьер", ["Курьер: Привал?", "Санни: Разведу костёр."], campfire=True)
+    assert "campfire" in picker.offered[1] and actions.state(7) == "staying"  # sits by it: waits there
+    actions.failed(7, "campfire")  # indoors after all: she still follows
+    assert actions.state(7) == "following"
+    # Only a companion lights one, only where a fire can be lit, and not mid-fight or in bed.
+    assert "campfire" not in available_actions({"kind": "npc"}, False, False, campfire=True)
+    assert "campfire" not in available_actions(sunny, False, True)
+    assert "campfire" not in available_actions(sunny, False, True, fight=True, campfire=True)
+    assert "campfire" not in available_actions({**sunny, "sleeping": True}, False, True, campfire=True)
+    assert "campfire" in available_actions(sunny, False, True, campfire=True)
+
+
+def test_rest_by_the_fire_takes_off_half_its_hours_of_tiredness():
+    actions = Actions(FakePicker())
+    actions.woke[7] = 100.0  # up since hour 100
+    actions.by_fire[7] = 110.0
+    assert actions.fire_rest(7, 114.0) == 2.0
+    actions.left_fire(7, 114.0)  # four hours by the fire: as if she had got up two hours later
+    assert actions.woke[7] == 102.0 and 7 not in actions.by_fire
+    actions.left_fire(7, 120.0)  # not by a fire: nothing changes
+    assert actions.woke[7] == 102.0
+
+
 GOODSPRINGS ={"name": "Гудспрингс", "fame": 4, "infamy": 30, "fame_level": 0, "infamy_level": 2}
 
 

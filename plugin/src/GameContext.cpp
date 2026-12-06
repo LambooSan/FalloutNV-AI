@@ -42,6 +42,7 @@ namespace fnvai
 		ConditionEval g_getHealthPercentage = nullptr;
 		ConditionEval g_getSleeping = nullptr;
 		EscortLookup g_escortOf = nullptr;
+		CampfireLookup g_campfireNear = nullptr;
 		constexpr int kSleepStateAsleep = 3;  // GetSleeping: 0 awake .. 3 asleep, 4 wants to wake up
 		// GetReputation / AddReputation index, as the game's own scripts use it.
 		constexpr UInt32 kInfamy = 0;
@@ -227,6 +228,11 @@ namespace fnvai
 		// The time of day (GameHour, 0x38: 0..24), for NPCs not to talk of the setting sun at midnight.
 		if (TESForm* hour = LookupFormByID(0x00000038); hour && hour->typeID == kFormType_TESGlobal)
 			result["clock"] = static_cast<TESGlobal*>(hour)->data;
+		if (g_campfireNear)
+		{
+			const float distance = g_campfireNear();
+			result["campfire"] = distance < 0 ? json(nullptr) : json(distance);
+		}
 		return result;
 	}
 
@@ -623,6 +629,16 @@ namespace fnvai
 	void SetEscortLookup(EscortLookup lookup)
 	{
 		g_escortOf = lookup;
+	}
+
+	int SleepState(TESObjectREFR* ref)
+	{
+		return ref ? static_cast<int>(StateOf(g_getSleeping, ref, -1)) : -1;
+	}
+
+	void SetCampfireLookup(CampfireLookup lookup)
+	{
+		g_campfireNear = lookup;
 	}
 
 	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,

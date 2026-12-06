@@ -101,6 +101,8 @@ def test_a_companion_feels_their_own_wounds_and_tiredness():
     assert [i.key for i in condition.own_issues(SUNNY, clock=2.5)] == ["self:tired"]  # deep night
     assert condition.own_issues({**SUNNY, "awake_hours": 3}, clock=2.5) == []  # just got up
     assert condition.own_issues(SUNNY, clock=14.0) == []
+    assert condition.own_issues({**SUNNY, "by_fire": True}, clock=2.5) == []  # camped already: nothing to ask for
+    assert any("campfire" in line for line in condition.describe_self({**SUNNY, "by_fire": True}))
     lines = condition.describe_self({**SUNNY, "health": 0.3}, 14.0)
     assert lines[0].startswith("You are wounded") and "Стимулятор x3" in lines[1]
     assert condition.describe_self({**TRUDY, "health": 0.3}) == []  # not travelling with the player

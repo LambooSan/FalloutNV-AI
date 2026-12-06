@@ -20,6 +20,8 @@
 #include "PluginAPI.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -390,6 +392,496 @@ namespace
 	constexpr UInt32 kPlayerRef = 0x14;
 	constexpr UInt32 kCaps = 0x0000000F;
 
+	NVSESerializationInterface* g_serialization = nullptr;
+
+	// --- Camp: campfires and bedrolls ------------------------------------------------------------
+	// A companion making camp lights the hardcore cooking fire, a step in front of them: the player cooks on
+	// it as on any campfire in the wasteland. It burns out by itself after a night and is removed then. Never
+	// more than a handful burn at once: lighting another puts out the oldest. A companion told to sleep where
+	// there is no bed rolls out a bedroll instead ("Bedrolls" below). Both are kept in the save (co-save), so
+	// they are cleared away in a loaded game too.
+	//
+	// In co-op they are placed in the host's game, where the NPCs live. The host's plugin reports what it
+	// placed and where ("camp"); the companion passes that on to each friend's game ("camp_sync"), whose
+	// plugin puts a copy of each in the same spot once its player is around there, and takes copies away
+	// when the host's are gone. Co-op itself knows nothing of them.
+	constexpr UInt32 kCampfireBaseId = 0x0013E3FA;  // CampfireCrafting01, FalloutNV.esm
+	constexpr UInt32 kBedrollBaseId = 0x001347C9;   // NVBedrollL, FalloutNV.esm
+	constexpr UInt32 kCampfiresRecord = 'CAMP';
+	constexpr UInt32 kBedrollsRecord = 'BROL';
+	constexpr UInt32 kMirrorsRecord = 'MIRR';
+	constexpr double kCampfireBurnHours = 10.0;
+	constexpr double kCampfireForgetHours = 72.0;  // not in memory this long after lighting: gone with its cell
+	constexpr size_t kMaxCampfires = 6;
+	constexpr size_t kMaxMirrors = 32;
+	constexpr float kCampfireNearby = 1000.0f;     // ~14 m: one fire burns here already
+	constexpr float kCampfireReported = 4000.0f;   // the companion hears of a fire this close (~57 m)
+	constexpr float kMirrorReach = 8000.0f;        // a friend's game places a copy this close to its player
+	constexpr ULONGLONG kCampfireCheckMs = 10000;
+	constexpr ULONGLONG kMirrorCheckMs = 2000;
+	constexpr ULONGLONG kCampReportMs = 30000;     // the host's list goes out this often even unchanged
+
+	// Where something placed stands: enough for a friend's game to put its copy in the same spot.
+	struct Spot
+	{
+		UInt32 space = 0;  // the interior cell, or the worldspace outside
+		float x = 0, y = 0, z = 0;
+		float angle = 0;   // degrees about z
+	};
+	struct Campfire
+	{
+		UInt32 ref = 0;
+		double litAt = 0;  // game hours
+		Spot spot;
+	};
+	struct Bedroll
+	{
+		UInt32 ref = 0;
+		Spot spot;
+	};
+	// A friend's copy of a campfire or bedroll in the host's game.
+	struct Mirror
+	{
+		UInt32 local = 0;    // our copy; 0 until placed
+		UInt32 base = 0;
+		bool wanted = true;  // the host's still stands
+		Spot spot;
+	};
+
+	std::vector<Campfire> g_campfires;
+	std::unordered_map<UInt32, Bedroll> g_bedrolls;    // NPC ref -> the bedroll they rolled out
+	std::unordered_map<UInt32, ULONGLONG> g_wantsBed;  // NPC ref -> when told to sleep, until they find a bed
+	std::unordered_map<UInt32, Mirror> g_mirrors;      // the host's ref -> our copy of it
+	ULONGLONG g_campfiresCheckedAt = 0;
+	ULONGLONG g_mirrorsCheckedAt = 0;
+	ULONGLONG g_campReportedAt = 0;
+	bool g_campChanged = true;  // the list the companion has is out of date
+	Script* g_placeInFront = nullptr;
+	Script* g_placeAtFeet = nullptr;
+	Script* g_placeAt = nullptr;
+	Script* g_putOut = nullptr;
+	bool g_campScriptsTried = false;
+
+	double GameHoursNow()
+	{
+		TESForm* days = LookupFormByID(0x00000039);  // GameDaysPassed
+		return days && days->typeID == kFormType_TESGlobal ? static_cast<TESGlobal*>(days)->data * 24.0 : -1.0;
+	}
+
+	bool CampScripts()
+	{
+		if (!g_campScriptsTried && g_script)
+		{
+			g_campScriptsTried = true;
+			g_placeInFront = g_script->CompileScript(
+				"ref rBase\n"
+				"ref rNew\n"
+				"Begin Function {rBase}\n"
+				"  set rNew to PlaceAtMe rBase 1 120 0\n"
+				"  SetFunctionValue rNew\n"
+				"End\n");
+			g_placeAtFeet = g_script->CompileScript(
+				"ref rBase\n"
+				"ref rNew\n"
+				"Begin Function {rBase}\n"
+				"  set rNew to PlaceAtMe rBase 1 60 0\n"
+				"  SetFunctionValue rNew\n"
+				"End\n");
+			g_placeAt = g_script->CompileScript(
+				"ref rBase\n"
+				"ref rNew\n"
+				"float fX\n"
+				"float fY\n"
+				"float fZ\n"
+				"float fAngle\n"
+				"Begin Function {rBase, fX, fY, fZ, fAngle}\n"
+				"  set rNew to PlaceAtMe rBase 1\n"
+				"  rNew.SetPos x fX\n"
+				"  rNew.SetPos y fY\n"
+				"  rNew.SetPos z fZ\n"
+				"  rNew.SetAngle z fAngle\n"
+				"  SetFunctionValue rNew\n"
+				"End\n");
+			g_putOut = g_script->CompileScript(
+				"Begin Function {}\n"
+				"  Disable\n"
+				"  MarkForDelete\n"
+				"End\n");
+			if (!g_placeInFront || !g_placeAtFeet || !g_placeAt || !g_putOut)
+				_ERROR("camp scripts could not be compiled: companions can't light fires or roll out bedrolls");
+		}
+		return g_placeInFront && g_placeAtFeet && g_placeAt && g_putOut;
+	}
+
+	UInt32 FloatArg(float f)
+	{
+		UInt32 bits = 0;
+		memcpy(&bits, &f, sizeof(bits));
+		return bits;
+	}
+
+	UInt32 SpaceOf(const TESObjectREFR* ref)
+	{
+		const TESObjectCELL* cell = ref ? ref->parentCell : nullptr;
+		if (!cell)
+			return 0;
+		if (cell->IsInterior())
+			return cell->refID;
+		const auto* world = reinterpret_cast<const TESForm*>(cell->worldSpace);
+		return world ? world->refID : 0;
+	}
+
+	Spot SpotOf(const TESObjectREFR* ref)
+	{
+		return {SpaceOf(ref), ref->posX, ref->posY, ref->posZ, ref->rotZ * 57.2957795f};
+	}
+
+	bool SameSpace(const TESObjectREFR* a, const TESObjectREFR* b)
+	{
+		const UInt32 space = SpaceOf(a);
+		return space && space == SpaceOf(b);
+	}
+
+	// How far `from` is from `spot`; a huge number when they are not in the same cell or worldspace.
+	float DistanceTo(const TESObjectREFR* from, const Spot& spot)
+	{
+		if (!from || !spot.space || SpaceOf(from) != spot.space)
+			return 1e30f;
+		const float dx = from->posX - spot.x, dy = from->posY - spot.y, dz = from->posZ - spot.z;
+		return sqrtf(dx * dx + dy * dy + dz * dz);
+	}
+
+	// Something placed, if it is in memory (its cell loaded or kept) and still made from `baseId`.
+	TESObjectREFR* PlacedRef(UInt32 refId, UInt32 baseId)
+	{
+		TESForm* form = refId ? LookupFormByID(refId) : nullptr;
+		if (!form || !form->GetIsReference())
+			return nullptr;
+		auto* ref = static_cast<TESObjectREFR*>(form);
+		return ref->baseForm && ref->baseForm->refID == baseId && !ref->IsDeleted() ? ref : nullptr;
+	}
+
+	void TakeAway(UInt32 refId, UInt32 baseId)
+	{
+		if (TESObjectREFR* ref = PlacedRef(refId, baseId); ref && CampScripts())
+		{
+			g_script->CallFunctionAlt(g_putOut, ref, 0);
+			_MESSAGE("camp: %08X taken away", refId);
+		}
+	}
+
+	// `baseId` (of `baseType`) placed by `by`: a step in front of them, or right at their feet; null if not.
+	TESObjectREFR* PlaceBy(TESObjectREFR* by, UInt32 baseId, UInt8 baseType, bool atFeet)
+	{
+		TESForm* base = LookupFormByID(baseId);
+		if (!base || base->typeID != baseType || !CampScripts())
+			return nullptr;
+		NVSEArrayVarInterface::Element result;
+		if (!g_script->CallFunction(atFeet ? g_placeAtFeet : g_placeInFront, by, nullptr, &result, 1, base))
+			return nullptr;
+		TESForm* placed = result.GetTESForm();
+		return placed && placed->GetIsReference() ? static_cast<TESObjectREFR*>(placed) : nullptr;
+	}
+
+	// The nearest campfire to `from` (ours, or a friend's copy of the host's) and how far it is; null if
+	// none is in memory there.
+	TESObjectREFR* NearestCampfire(const TESObjectREFR* from, float& distance)
+	{
+		TESObjectREFR* nearest = nullptr;
+		auto consider = [&](UInt32 refId) {
+			TESObjectREFR* ref = PlacedRef(refId, kCampfireBaseId);
+			if (!ref || !SameSpace(from, ref))
+				return;
+			const float d = GetDistance3D(from, ref);
+			if (!nearest || d < distance)
+			{
+				nearest = ref;
+				distance = d;
+			}
+		};
+		for (const Campfire& fire : g_campfires)
+			consider(fire.ref);
+		for (const auto& [host, mirror] : g_mirrors)
+		{
+			if (mirror.base == kCampfireBaseId && mirror.wanted)
+				consider(mirror.local);
+		}
+		return nearest;
+	}
+
+	float CampfireNearPlayer()
+	{
+		const PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		float distance = 0;
+		if (!player || !NearestCampfire(player, distance) || distance > kCampfireReported)
+			return -1.0f;
+		return distance;
+	}
+
+	// "" when lit, else why not (the companion's words for it).
+	std::string LightCampfire(TESObjectREFR* npc)
+	{
+		if (!npc->parentCell || npc->parentCell->IsInterior())
+			return "indoors";
+		float distance = 0;
+		if (NearestCampfire(npc, distance) && distance <= kCampfireNearby)
+			return "fire_burning";
+		if (!LookupFormByID(kCampfireBaseId) || !CampScripts())
+			return "no_campfire";
+		const double hours = GameHoursNow();
+		if (g_campfires.size() >= kMaxCampfires)
+		{
+			TakeAway(g_campfires.front().ref, kCampfireBaseId);
+			g_campfires.erase(g_campfires.begin());
+		}
+		TESObjectREFR* placed = PlaceBy(npc, kCampfireBaseId, kFormType_TESObjectACTI, false);
+		if (!placed)
+			return "failed";
+		g_campfires.push_back({placed->refID, hours < 0 ? 0 : hours, SpotOf(placed)});
+		g_campChanged = true;
+		_MESSAGE("campfire %08X lit by %08X", placed->refID, npc->refID);
+		return "";
+	}
+
+	void BurnOutCampfires()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (g_campfires.empty() || now - g_campfiresCheckedAt < kCampfireCheckMs)
+			return;
+		g_campfiresCheckedAt = now;
+		const double hours = GameHoursNow();
+		if (hours < 0)
+			return;
+		for (auto it = g_campfires.begin(); it != g_campfires.end();)
+		{
+			if (it->litAt > hours + 1)
+				it->litAt = hours;  // the clock went back (a console SetGlobal): count from now
+			const double burnt = hours - it->litAt;
+			if ((burnt >= kCampfireBurnHours && PlacedRef(it->ref, kCampfireBaseId)) || burnt >= kCampfireForgetHours)
+			{
+				TakeAway(it->ref, kCampfireBaseId);
+				it = g_campfires.erase(it);
+				g_campChanged = true;
+			}
+			else
+				++it;
+		}
+	}
+
+	// --- Camp in co-op: the host's list, and a friend's copies --------------------------------------
+	fnvai::json SpotJson(UInt32 ref, UInt32 base, const Spot& spot)
+	{
+		return {{"ref", ref}, {"base", base}, {"space", spot.space}, {"x", spot.x}, {"y", spot.y}, {"z", spot.z},
+			{"angle", spot.angle}};
+	}
+
+	// What this game placed, for the companion to pass on to friends' games: when it changes, and now and
+	// then anyway (a friend who joined later, a companion restarted).
+	void ReportCamp()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (!g_bridge.IsConnected() || (!g_campChanged && now - g_campReportedAt < kCampReportMs))
+			return;
+		g_campChanged = false;
+		g_campReportedAt = now;
+		fnvai::json objects = fnvai::json::array();
+		for (const Campfire& fire : g_campfires)
+			objects.push_back(SpotJson(fire.ref, kCampfireBaseId, fire.spot));
+		for (const auto& [npc, bedroll] : g_bedrolls)
+			objects.push_back(SpotJson(bedroll.ref, kBedrollBaseId, bedroll.spot));
+		g_bridge.Send({{"type", "camp"}, {"objects", std::move(objects)}});
+	}
+
+	// The host's list (camp_sync, in a friend's game): copies of what is new are placed once the player is
+	// around there (TendMirrors), copies of what is gone are taken away.
+	void OnCampSync(const fnvai::json& message)
+	{
+		std::unordered_map<UInt32, std::pair<UInt32, Spot>> hosts;
+		for (const fnvai::json& object : message.value("objects", fnvai::json::array()))
+		{
+			if (!object.is_object())
+				continue;
+			const UInt32 ref = object.value("ref", 0u), base = object.value("base", 0u);
+			if (!ref || (base != kCampfireBaseId && base != kBedrollBaseId))
+				continue;  // only these two: a companion never places anything else in a game
+			hosts[ref] = {base, {object.value("space", 0u), object.value("x", 0.0f), object.value("y", 0.0f),
+				object.value("z", 0.0f), object.value("angle", 0.0f)}};
+		}
+		for (auto& [host, mirror] : g_mirrors)
+		{
+			const auto it = hosts.find(host);
+			mirror.wanted = it != hosts.end() && it->second.first == mirror.base;
+		}
+		for (const auto& [host, object] : hosts)
+		{
+			if (!g_mirrors.count(host) && g_mirrors.size() < kMaxMirrors)
+				g_mirrors[host] = {0, object.first, true, object.second};
+		}
+		g_mirrorsCheckedAt = 0;
+	}
+
+	void TendMirrors()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (g_mirrors.empty() || now - g_mirrorsCheckedAt < kMirrorCheckMs)
+			return;
+		g_mirrorsCheckedAt = now;
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (!player || !player->parentCell)
+			return;
+		for (auto it = g_mirrors.begin(); it != g_mirrors.end();)
+		{
+			Mirror& mirror = it->second;
+			TESObjectREFR* copy = PlacedRef(mirror.local, mirror.base);
+			// Around there the copy's cell is loaded: if it isn't found, it isn't there (an older save).
+			const bool around = DistanceTo(player, mirror.spot) <= kMirrorReach;
+			if (!mirror.wanted)
+			{
+				if (copy)
+					TakeAway(mirror.local, mirror.base);
+				if (copy || around || !mirror.local)
+				{
+					it = g_mirrors.erase(it);
+					continue;
+				}
+			}
+			else if (!copy && around && CampScripts())
+			{
+				NVSEArrayVarInterface::Element result;
+				TESForm* base = LookupFormByID(mirror.base);
+				TESForm* placed = nullptr;
+				if (base && g_script->CallFunction(g_placeAt, player, nullptr, &result, 5, base,
+						FloatArg(mirror.spot.x), FloatArg(mirror.spot.y), FloatArg(mirror.spot.z),
+						FloatArg(mirror.spot.angle)))
+					placed = result.GetTESForm();
+				mirror.local = placed && placed->GetIsReference() ? placed->refID : 0;
+				_MESSAGE("camp: copy %08X of the host's %08X placed", mirror.local, it->first);
+			}
+			++it;
+		}
+	}
+
+	// --- Camp in the co-save ------------------------------------------------------------------------
+	void WriteSpot(const Spot& spot)
+	{
+		g_serialization->WriteRecordData(&spot.space, sizeof(spot.space));
+		g_serialization->WriteRecordData(&spot.x, sizeof(spot.x));
+		g_serialization->WriteRecordData(&spot.y, sizeof(spot.y));
+		g_serialization->WriteRecordData(&spot.z, sizeof(spot.z));
+		g_serialization->WriteRecordData(&spot.angle, sizeof(spot.angle));
+	}
+	constexpr UInt32 kSpotSize = sizeof(UInt32) + 4 * sizeof(float);
+
+	Spot ReadSpot()
+	{
+		Spot spot;
+		UInt32 space = 0;
+		g_serialization->ReadRecordData(&space, sizeof(space));
+		g_serialization->ReadRecordData(&spot.x, sizeof(spot.x));
+		g_serialization->ReadRecordData(&spot.y, sizeof(spot.y));
+		g_serialization->ReadRecordData(&spot.z, sizeof(spot.z));
+		g_serialization->ReadRecordData(&spot.angle, sizeof(spot.angle));
+		if (!g_serialization->ResolveRefID(space, &spot.space))  // load order may have changed
+			spot.space = 0;
+		return spot;
+	}
+
+	UInt32 ReadRef()
+	{
+		UInt32 ref = 0, resolved = 0;
+		g_serialization->ReadRecordData(&ref, sizeof(ref));
+		return ref && g_serialization->ResolveRefID(ref, &resolved) ? resolved : 0;
+	}
+
+	void SaveCamp()
+	{
+		g_serialization->OpenRecord(kCampfiresRecord, 1);
+		for (const Campfire& fire : g_campfires)
+		{
+			g_serialization->WriteRecordData(&fire.ref, sizeof(fire.ref));
+			g_serialization->WriteRecordData(&fire.litAt, sizeof(fire.litAt));
+			WriteSpot(fire.spot);
+		}
+		g_serialization->OpenRecord(kBedrollsRecord, 1);
+		for (const auto& [npc, bedroll] : g_bedrolls)
+		{
+			g_serialization->WriteRecordData(&npc, sizeof(npc));
+			g_serialization->WriteRecordData(&bedroll.ref, sizeof(bedroll.ref));
+			WriteSpot(bedroll.spot);
+		}
+		g_serialization->OpenRecord(kMirrorsRecord, 1);
+		for (const auto& [host, mirror] : g_mirrors)
+		{
+			const UInt32 wanted = mirror.wanted ? 1 : 0;
+			g_serialization->WriteRecordData(&host, sizeof(host));
+			g_serialization->WriteRecordData(&mirror.local, sizeof(mirror.local));
+			g_serialization->WriteRecordData(&mirror.base, sizeof(mirror.base));
+			g_serialization->WriteRecordData(&wanted, sizeof(wanted));
+			WriteSpot(mirror.spot);
+		}
+	}
+
+	void ForgetCamp()
+	{
+		g_campfires.clear();
+		g_bedrolls.clear();
+		g_wantsBed.clear();
+		g_mirrors.clear();
+		g_campChanged = true;
+	}
+
+	// One co-save record, if it is one of the camp's; false for any other.
+	bool LoadCampRecord(UInt32 type, UInt32 length)
+	{
+		if (type == kCampfiresRecord)
+		{
+			constexpr UInt32 kEntry = sizeof(UInt32) + sizeof(double) + kSpotSize;
+			for (UInt32 read = 0; read + kEntry <= length; read += kEntry)
+			{
+				Campfire fire;
+				fire.ref = ReadRef();
+				g_serialization->ReadRecordData(&fire.litAt, sizeof(fire.litAt));
+				fire.spot = ReadSpot();
+				if (fire.ref)
+					g_campfires.push_back(fire);
+			}
+		}
+		else if (type == kBedrollsRecord)
+		{
+			constexpr UInt32 kEntry = 2 * sizeof(UInt32) + kSpotSize;
+			for (UInt32 read = 0; read + kEntry <= length; read += kEntry)
+			{
+				const UInt32 npc = ReadRef();
+				Bedroll bedroll;
+				bedroll.ref = ReadRef();
+				bedroll.spot = ReadSpot();
+				if (npc && bedroll.ref)
+					g_bedrolls[npc] = bedroll;
+			}
+		}
+		else if (type == kMirrorsRecord)
+		{
+			constexpr UInt32 kEntry = 4 * sizeof(UInt32) + kSpotSize;
+			for (UInt32 read = 0; read + kEntry <= length; read += kEntry)
+			{
+				UInt32 host = 0, wanted = 0;
+				Mirror mirror;
+				g_serialization->ReadRecordData(&host, sizeof(host));  // the host's id: never remapped here
+				mirror.local = ReadRef();
+				g_serialization->ReadRecordData(&mirror.base, sizeof(mirror.base));
+				g_serialization->ReadRecordData(&wanted, sizeof(wanted));
+				mirror.wanted = wanted != 0;
+				mirror.spot = ReadSpot();
+				if (host)
+					g_mirrors[host] = mirror;
+			}
+		}
+		else
+			return false;
+		g_campChanged = true;
+		return true;
+	}
+
 	// --- Keeping followers following ----------------------------------------------------------
 	// AddScriptPackage is easily lost: after a fight, when the game re-evaluates their AI, when a quest
 	// script gives them its own package. They then wander off on their own business while the companion
@@ -404,7 +896,6 @@ namespace
 	std::unordered_map<UInt32, int> g_offPackage;   // checks in a row they ran something else
 	constexpr int kOffChecksBeforeFix = 2;          // a door or a word in passing takes a moment: not lost yet
 	ULONGLONG g_followCheckedAt = 0;
-	NVSESerializationInterface* g_serialization = nullptr;
 
 	// --- Leading the player somewhere ----------------------------------------------------------
 	// An escort package walks the NPC to a place and waits whenever the player falls behind. The game has
@@ -598,15 +1089,19 @@ namespace
 			g_serialization->WriteRecordData(&refId, sizeof(refId));
 			g_serialization->WriteRecordData(&package, sizeof(package));
 		}
+		SaveCamp();
 	}
 
 	void LoadFollowers(void*)
 	{
 		g_escorted.clear();
 		g_leading.clear();
+		ForgetCamp();
 		UInt32 type = 0, version = 0, length = 0;
 		while (g_serialization->GetNextRecordInfo(&type, &version, &length))
 		{
+			if (LoadCampRecord(type, length))
+				continue;
 			if (type != kFollowersRecord)
 				continue;
 			for (UInt32 read = 0; read + 8 <= length; read += 8)
@@ -625,6 +1120,7 @@ namespace
 	{
 		g_escorted.clear();
 		g_leading.clear();
+		ForgetCamp();
 	}
 
 	// The package the plugin keeps `refId` on, as the companion names it; null for nobody.
@@ -819,6 +1315,77 @@ namespace
 			result["count"] = count;
 		g_bridge.Send(std::move(result));
 		return ok;
+	}
+
+	// --- Bedrolls ------------------------------------------------------------------------------
+	// Told to sleep, a companion looks for a bed within reach (the sleep package). Out in the wasteland
+	// there is none, and they would just stand there: when they haven't started for a bed a little while
+	// later, they roll out a bedroll at their feet and lie down on it. It is rolled up again (removed) as
+	// soon as they are off the sleep package: woken and told to come along, wait, or go their own way.
+	constexpr ULONGLONG kBedWaitMs = 10000;
+	constexpr ULONGLONG kBedrollCheckMs = 1000;
+	ULONGLONG g_bedrollsCheckedAt = 0;
+
+	void RollOutBedroll(TESObjectREFR* npc)
+	{
+		const auto had = g_bedrolls.find(npc->refID);
+		if (had != g_bedrolls.end())
+		{
+			if (TESObjectREFR* old = PlacedRef(had->second.ref, kBedrollBaseId); old && SameSpace(npc, old)
+				&& GetDistance3D(npc, old) < 200.0f)
+				return;  // theirs lies right here already
+			TakeAway(had->second.ref, kBedrollBaseId);
+			g_bedrolls.erase(had);
+		}
+		TESObjectREFR* bedroll = PlaceBy(npc, kBedrollBaseId, kFormType_TESFurniture, true);
+		if (!bedroll)
+		{
+			_WARNING("%08X couldn't roll out a bedroll", npc->refID);
+			return;
+		}
+		g_bedrolls[npc->refID] = {bedroll->refID, SpotOf(bedroll)};
+		g_campChanged = true;
+		_MESSAGE("%08X found no bed: rolled out bedroll %08X", npc->refID, bedroll->refID);
+		Run("EvaluatePackage", npc);
+		g_bridge.Send({{"type", "bedroll_laid"}, {"ref_id", npc->refID}});
+	}
+
+	void TendBedrolls()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if ((g_wantsBed.empty() && g_bedrolls.empty()) || now - g_bedrollsCheckedAt < kBedrollCheckMs)
+			return;
+		g_bedrollsCheckedAt = now;
+		auto sleeping = [](UInt32 npc) {
+			const auto it = g_escorted.find(npc);
+			return it != g_escorted.end() && it->second == kSleepPackageId;
+		};
+		for (auto it = g_wantsBed.begin(); it != g_wantsBed.end();)
+		{
+			TESObjectREFR* npc = fnvai::LivingActor(it->first);
+			const int state = npc ? fnvai::SleepState(npc) : -1;
+			if (!npc || !sleeping(it->first) || state == 2 || state == 3)
+				it = g_wantsBed.erase(it);  // gone, told otherwise, or found a bed
+			else if (now - it->second >= kBedWaitMs)
+			{
+				RollOutBedroll(npc);
+				it = g_wantsBed.erase(it);
+			}
+			else
+				++it;
+		}
+		for (auto it = g_bedrolls.begin(); it != g_bedrolls.end();)
+		{
+			if (sleeping(it->first) && fnvai::LivingActor(it->first))
+			{
+				++it;
+				continue;
+			}
+			TakeAway(it->second.ref, kBedrollBaseId);
+			_MESSAGE("%08X rolled up their bedroll", it->first);
+			it = g_bedrolls.erase(it);
+			g_campChanged = true;
+		}
 	}
 
 	// --- Waking sleepers ------------------------------------------------------------------------
@@ -1035,6 +1602,16 @@ namespace
 			Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
 			return ReportAction(message, Run("EvaluatePackage", npc));
 		}
+		else if (action == "campfire")
+		{
+			// Lights a fire a step ahead and sits down by it: then waits there like "stay".
+			const std::string why = LightCampfire(npc);
+			if (!why.empty())
+				return ReportAction(message, false, why.c_str());
+			Escort(npc->refID, kStayHerePackageId);
+			Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
+			return ReportAction(message, Run("EvaluatePackage", npc));
+		}
 		else if (action == "rest_up")
 		{
 			// A night's sleep or a long rest: back to full health.
@@ -1043,8 +1620,10 @@ namespace
 		else if (action == "sleep")
 		{
 			// Lies down in the nearest free bed and sleeps until told otherwise (follow, stay, stop); kept
-			// on it like a follower, or the next package their own AI picks gets them right back up.
+			// on it like a follower, or the next package their own AI picks gets them right back up. With no
+			// bed in reach they roll out a bedroll a little later (TendBedrolls).
 			Escort(npc->refID, kSleepPackageId);
+			g_wantsBed[npc->refID] = GetTickCount64();
 			Run((std::string("AddScriptPackage ") + kSleepPackage).c_str(), npc);
 			return ReportAction(message, Run("EvaluatePackage", npc));
 		}
@@ -1540,6 +2119,10 @@ namespace
 			{
 				fnvai::audio::StopAll();
 			}
+			else if (type == "camp_sync")
+			{
+				OnCampSync(message);
+			}
 			else if (type == "watch_quests")
 			{
 				fnvai::WatchQuests(message.value("quests", fnvai::json::array()));
@@ -1591,6 +2174,10 @@ namespace
 			PollShare();
 			KeepFollowersFollowing();
 			LetSleepersSleep();
+			BurnOutCampfires();
+			TendBedrolls();
+			TendMirrors();
+			ReportCamp();
 			LookAround();
 			PollCoop();
 			break;
@@ -1686,6 +2273,7 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	};
 	g_isKeyPressed = evalOf("IsKeyPressed");
 	fnvai::SetEscortLookup(EscortOf);
+	fnvai::SetCampfireLookup(CampfireNearPlayer);
 	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"),
 		evalOf("GetStage"));
 	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"),
