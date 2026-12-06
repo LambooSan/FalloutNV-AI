@@ -103,6 +103,8 @@ def describe_self(npc: dict, clock: float | None = None) -> list[str]:
     if not travels_with_player(npc):
         return []
     lines = [i.text[0].upper() + i.text[1:] + "." for i in own_issues(npc, clock)]
+    if npc.get("bedrolls"):
+        lines.append("You carry a bedroll in your pack: where there is no bed, you sleep on it.")
     if npc.get("by_fire"):
         lines.append("You are sitting by a campfire you made, resting: it warms you and takes the edge off "
                      "your tiredness. Food can be cooked on it.")

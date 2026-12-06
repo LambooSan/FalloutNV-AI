@@ -203,6 +203,14 @@ def test_rest_by_the_fire_takes_off_half_its_hours_of_tiredness():
     assert actions.woke[7] == 102.0
 
 
+def test_teaching_the_bedroll_is_offered_only_when_there_is_something_to_teach():
+    sunny = {"ref_id": 7, "name": "Санни", "kind": "npc"}
+    assert "teach_bedroll" in available_actions(sunny, False, False, teachable=["bedroll"])
+    assert "teach_bedroll" not in available_actions(sunny, False, False)
+    assert "teach_bedroll" not in available_actions(sunny, False, False, fight=True, teachable=["bedroll"])
+    assert "teach_bedroll" not in available_actions(sunny, False, False, teachable=["fishing"])  # not a recipe
+
+
 GOODSPRINGS ={"name": "Гудспрингс", "fame": 4, "infamy": 30, "fame_level": 0, "infamy_level": 2}
 
 

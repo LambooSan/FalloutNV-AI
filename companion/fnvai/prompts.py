@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from .language import language_name
 from . import condition, mood, standing
-from .lore import NpcContext
+from .lore import TEACHABLE, NpcContext
 
 
 def _describe_location(location: dict | None) -> str:
@@ -251,6 +251,12 @@ def build_system_prompt(npc: dict, player: dict | None, language: str,
         lines.append("This is how things stand at this moment. It outweighs your memories, rumours and earlier "
                      "lines: anyone listed above as within earshot is alive and here, whatever you thought before. "
                      "When asked what you see, answer from this.")
+    teach = [TEACHABLE[r] for r in context.teaches if r in TEACHABLE]
+    if teach and player and "recipes" in player:  # the game has the recipes (FNVAI_Camping.esp)
+        known = [TEACHABLE[r] for r in context.teaches if r in (player.get("recipes") or [])]
+        lines += ["", "## What you can teach", *(f"- How to make {t}." for t in teach),
+                  f"{player_name} already knows: {'; '.join(known)}." if known
+                  else f"You can show {player_name} how, if you want to: free, for caps, or for a favour."]
     if context.goods or "caps" in npc:
         trade = [f"{g.name}: up to {g.max_count}, " + (f"{g.price} caps each" if g.price else "only as a gift")
                  for g in context.goods]

@@ -50,6 +50,11 @@
         "speech": {"$ref": "#/definitions/text", "description": "How they talk."},
         "speaks": {"type": "boolean", "description": "Creatures and robots are mute unless this is true."},
         "merchant": {"type": "boolean", "description": "May open the game's barter menu."},
+        "teaches": {
+          "type": "array",
+          "description": "Camping skills they can teach the player (FNVAI_Camping.esp): bedroll, the recipe for a bedroll.",
+          "items": {"enum": ["bedroll"]}
+        },
         "family": {
           "type": "object",
           "description": "Relatives by EditorID, and who each is to this NPC: mother, father, son, daughter, brother, sister, husband, wife.",

@@ -23,6 +23,7 @@ DocMitchell:
   speech: Calm, grandfatherly, dry humor. Calls younger people "kid" now and then.
 
 GSSunnySmiles:
+  teaches: [bedroll]
   region: goodsprings
   bio:
     - >-

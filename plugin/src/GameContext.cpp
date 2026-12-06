@@ -42,7 +42,7 @@ namespace fnvai
 		ConditionEval g_getHealthPercentage = nullptr;
 		ConditionEval g_getSleeping = nullptr;
 		EscortLookup g_escortOf = nullptr;
-		CampfireLookup g_campfireNear = nullptr;
+		ActorExtras g_actorExtras = nullptr;
 		constexpr int kSleepStateAsleep = 3;  // GetSleeping: 0 awake .. 3 asleep, 4 wants to wake up
 		// GetReputation / AddReputation index, as the game's own scripts use it.
 		constexpr UInt32 kInfamy = 0;
@@ -228,11 +228,6 @@ namespace fnvai
 		// The time of day (GameHour, 0x38: 0..24), for NPCs not to talk of the setting sun at midnight.
 		if (TESForm* hour = LookupFormByID(0x00000038); hour && hour->typeID == kFormType_TESGlobal)
 			result["clock"] = static_cast<TESGlobal*>(hour)->data;
-		if (g_campfireNear)
-		{
-			const float distance = g_campfireNear();
-			result["campfire"] = distance < 0 ? json(nullptr) : json(distance);
-		}
 		return result;
 	}
 
@@ -636,9 +631,9 @@ namespace fnvai
 		return ref ? static_cast<int>(StateOf(g_getSleeping, ref, -1)) : -1;
 	}
 
-	void SetCampfireLookup(CampfireLookup lookup)
+	void SetActorExtras(ActorExtras extras)
 	{
-		g_campfireNear = lookup;
+		g_actorExtras = extras;
 	}
 
 	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,
@@ -759,6 +754,31 @@ namespace fnvai
 			}
 			return cells;
 		}
+	}
+
+	TESObjectREFR* NearestOfBase(UInt32 baseId, float maxDistance)
+	{
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (!player || !player->parentCell)
+			return nullptr;
+		TESObjectREFR* nearest = nullptr;
+		float best = maxDistance;
+		for (TESObjectCELL* cell : CellsAround(player->parentCell))
+		{
+			for (auto it = cell->objectList.Begin(); !it.End(); ++it)
+			{
+				TESObjectREFR* ref = it.Get();
+				if (!ref || !ref->baseForm || ref->baseForm->refID != baseId || ref->IsDeleted() || (ref->flags & 0x800))
+					continue;
+				const float distance = GetDistance3D(player, ref);
+				if (distance <= best)
+				{
+					best = distance;
+					nearest = ref;
+				}
+			}
+		}
+		return nearest;
 	}
 
 	json NearbyPlaces(float maxDistance, UInt32 maxCount)
@@ -934,6 +954,8 @@ namespace fnvai
 			result["race"] = NameOf(npc->race.race);
 			result["factions"] = DescribeFactions(npc);
 		}
+		if (g_actorExtras)
+			g_actorExtras(ref, result);
 		return result;
 	}
 }

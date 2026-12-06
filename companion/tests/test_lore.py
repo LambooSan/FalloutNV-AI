@@ -157,3 +157,15 @@ def test_family_is_named_in_the_prompt_and_found_among_people_around():
     assert lore.kin(sammy, [sammy, frank, stranger]) == [(frank, "father")]
     system = build_system_prompt(sammy, {"name": "Курьер"}, "ru", lore.context_for(sammy))
     assert "Фрэнк Уизерс is your father." in system and "Миссис Уизерс is your mother." in system
+
+
+def test_a_hunter_who_knows_the_bedroll_can_teach_it_until_the_player_knows_it():
+    lore = Lore(LORE_DIR, INDEX)
+    context = lore.context_for(SUNNY)
+    assert context.teaches == ["bedroll"]
+    learner = {"name": "Курьер", "recipes": []}
+    assert "## What you can teach" in build_system_prompt(SUNNY, learner, "ru", context)
+    knows = build_system_prompt(SUNNY, {**learner, "recipes": ["bedroll"]}, "ru", context)
+    assert "already knows" in knows
+    # Without FNVAI_Camping.esp the game has no recipe: nothing to teach, so not a word of it.
+    assert "## What you can teach" not in build_system_prompt(SUNNY, {"name": "Курьер"}, "ru", context)

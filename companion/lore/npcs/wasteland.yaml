@@ -221,6 +221,7 @@ MS06Slaver01TEMPLATE:
   speech: Casual cruelty, a trader's tone about a person.
 
 LvlHunter:
+  teaches: [bedroll]
   bio: >-
     You hunt the Mojave for meat and hides. You are not a raider. You are armed because the work
     requires it. You will talk trade and you will not talk camps.

@@ -51,6 +51,9 @@ target_link_libraries(FNVAI PRIVATE xnvse_common ws2_32 xaudio2)
 
 install(TARGETS FNVAI RUNTIME DESTINATION "${FNV_DIR}/Data/NVSE/Plugins")
 install(FILES $<TARGET_PDB_FILE:FNVAI> DESTINATION "${FNV_DIR}/Data/NVSE/Plugins" OPTIONAL)
+# The bedroll recipe hunters teach (companion/tools/build_camping_esp.py; Russian texts, --lang en for English).
+# Optional: enable it in the load order to have it; without it a companion's bedroll comes from nowhere.
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/dist/FNVAI_Camping.esp" DESTINATION "${FNV_DIR}/Data")
 # Only installed the first time, so local edits to the INI survive reinstalls.
 install(CODE "
     if(NOT EXISTS \"${FNV_DIR}/Data/NVSE/Plugins/FNVAI.ini\")

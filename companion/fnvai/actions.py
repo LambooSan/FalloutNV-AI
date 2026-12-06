@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from .config import LLMConfig
 from .llm import Endpoint, Rotation, log_timing
 from . import condition, mood, standing
-from .lore import CustomAction, Good
+from .lore import TEACHABLE, CustomAction, Good
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,9 @@ DESCRIPTIONS = {
     "campfire": "Make a campfire right here and sit down by it to rest: you just agreed to make camp, stop for "
                 "the night or take a break by a fire, now (\"I'll get a fire going\"). {player} can cook on it. "
                 "Not for only talking about camping later.",
+    "teach_bedroll": "Show {player} how to make a bedroll, now: you just agreed to teach them (for free, or "
+                     "after they paid: take_caps first). They get the recipe and make it themselves at a "
+                     "workbench. Not for only talking about bedrolls.",
     "lead": "Walk ahead and lead {player} to a place or a person from the list below (set target): you just "
             "agreed to show them the way there, now (\"come on, it's this way\", \"follow me\"). You go first and "
             "wait if they fall behind. Not for telling the way in words, and not for a place not on the list.",
@@ -166,13 +169,15 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
                       fight: bool = False, staying: bool = False, spoken: set[str] | None = None,
                       custom: list[CustomAction] | None = None, carried: list[Good] | None = None,
                       returnable: list[Good] | None = None, kit: list[Good] | None = None,
-                      places: list[str] | None = None, campfire: bool = False) -> list[str]:
+                      places: list[str] | None = None, campfire: bool = False,
+                      teachable: list[str] | None = None) -> list[str]:
     """`fight`: the NPC or someone around is fighting the player right now. `following` / `staying`:
     the NPC is travelling with the player / waiting where the player left them. `spoken`: reputation
     actions this NPC already took. `custom`: the lore's own actions this NPC offers. `carried`: what the
     player carries and could hand over. `returnable`: what the player handed this NPC earlier. `kit`: the
     medicine, food and drink a companion carries to patch the player up with. `campfire`: a fire can be
-    lit here (outdoors, none burning yet, a plugin that can)."""
+    lit here (outdoors, none burning yet, a plugin that can). `teachable`: recipes this NPC could teach the
+    player now (they know them, the player doesn't yet)."""
     actions = ["none"]
     if not following:
         actions.append("follow")
@@ -186,6 +191,8 @@ def available_actions(npc: dict, merchant: bool, following: bool, goods: list[Go
         actions.append("sleep")
         if campfire and condition.travels_with_player(npc):
             actions.append("campfire")
+    if not fight:
+        actions += [f"teach_{r}" for r in teachable or [] if r in TEACHABLE]
     if fight or standing.grudges(npc) & {"attacked", "murdered"}:
         actions.append("make_peace")
     if not (npc.get("fighting_player") or npc.get("in_combat")):
@@ -695,7 +702,7 @@ class Actions:
                      attackers: list[str] | None = None, alone: bool = False,
                      player_female: bool | None = None, party: list[str] | None = None,
                      only: set[str] | None = None, places: list[str] | None = None,
-                     campfire: bool = False) -> Decision:
+                     campfire: bool = False, teachable: list[str] | None = None) -> Decision:
         """`party`: names of others travelling with the player nearby (a dog too), whom treat may go to.
         `only`: the actions that fit what the NPC brought up themselves (besides "none")."""
         ref = npc["ref_id"]
@@ -707,7 +714,8 @@ class Actions:
         returnable = self.returnable(ref)
         kit = companion_kit(npc) if ref in self.following or condition.travels_with_player(npc) else []
         actions = available_actions(npc, merchant, ref in self.following, goods, fight, ref in self.staying,
-                                    self.spoken.get(ref), custom, carried, returnable, kit, places, campfire)
+                                    self.spoken.get(ref), custom, carried, returnable, kit, places, campfire,
+                                    teachable)
         if only is not None:
             actions = [a for a in actions if a == "none" or a in only]
             if actions == ["none"]:

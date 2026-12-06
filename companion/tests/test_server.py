@@ -542,6 +542,32 @@ def test_an_npc_who_found_no_bed_knows_they_sleep_on_their_bedroll():
     assert len(noted) == 1 and noted[0][0] == 7 and "bedroll" in noted[0][1]
 
 
+def test_teaching_needs_the_recipes_in_the_game_and_a_learner_who_lacks_them():
+    from fnvai.lore import NpcContext
+    from fnvai.server import GameSession
+
+    hunter = NpcContext(teaches=["bedroll"])
+    assert GameSession._teachable(hunter, {"recipes": []}) == ["bedroll"]
+    assert GameSession._teachable(hunter, {"recipes": ["bedroll"]}) == []
+    assert GameSession._teachable(hunter, {}) == []  # no FNVAI_Camping.esp, or an older plugin
+    assert GameSession._teachable(NpcContext(), {"recipes": []}) == []
+
+
+def test_with_no_bed_and_no_bedroll_an_npc_rests_sitting_and_knows_why():
+    from fnvai.actions import Actions
+    from fnvai.server import GameSession
+
+    session = GameSession(Runtime(Config(), Dialogue(MockModel(), history_turns=8)), writer=None)
+    actions = session._runtime.actions = Actions(None)
+    actions.fell_asleep(7, 100.0)
+    noted = []
+    session._dialogue.note = lambda ref, text: noted.append((ref, text))
+    session._on_no_bedroll({"type": "no_bedroll", "ref_id": 7})
+    assert 7 not in actions.asleep and "no bedroll" in noted[0][1]
+    session._on_bedroll_laid({"type": "bedroll_laid", "ref_id": 7, "players": True})
+    assert "Курьер's bedroll" in noted[1][1] or "Courier's bedroll" in noted[1][1]
+
+
 async def test_an_npc_who_promised_more_caps_than_they_had_knows_it_and_the_player_is_told():
     from fnvai.actions import Choice
     from fnvai.server import GameSession, _Step

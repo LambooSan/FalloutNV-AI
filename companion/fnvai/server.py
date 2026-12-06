@@ -98,6 +98,8 @@ _DEAL_DONE = {
     "drink_item": "You drank the {item}.",
     "treat": "You used your {item} on {target}.",
     "sleep": "You lay down to sleep.",
+    "teach_bedroll": "You showed {player} how to make a bedroll: they have the recipe now and can make one at "
+                     "a workbench.",
     "campfire": "You got a campfire going and sat down by it to rest; {player} can cook on it.",
     "lead": "You set off to lead {player} to {target}: you walk ahead, and wait if they fall behind.",
     "take_caps": "{player} paid you {amount} caps.",
@@ -120,6 +122,8 @@ _DEAL_FAILED = {
     "skipped": "That didn't happen, because the step before it fell through.",
     "no_reputation": "Your word carries no weight with any group here.",
     "no_such_place": "You couldn't lead {player} to {target} from here after all.",
+    "already_known": "{player} already knew how to make it: nothing to teach.",
+    "no_camping_esp": "You couldn't show {player} after all.",
     "indoors": "You can't make a campfire in here: it has to be outside.",
     "fire_burning": "A campfire already burns right here, so you didn't make another one.",
     "no_campfire": "You couldn't get a fire going after all.",
@@ -475,6 +479,8 @@ class GameSession:
             await self._on_camp(message)
         elif kind == "bedroll_laid":
             self._on_bedroll_laid(message)
+        elif kind == "no_bedroll":
+            self._on_no_bedroll(message)
         elif kind == "look_around":
             await self._on_look_around(message)
         elif kind == "coop":
@@ -843,7 +849,8 @@ class GameSession:
                                                   self._carried(inventory, npc, player_name),
                                                   attackers, alone, (player or {}).get("female"),
                                                   [a["name"] for a in around_me or []], only, list(places or {}),
-                                                  self._campfire_possible(player))
+                                                  self._campfire_possible(player),
+                                                  self._teachable(context, player))
         except Exception as error:
             log_failure(log, "choosing an action failed", error)
             return
@@ -1056,8 +1063,21 @@ class GameSession:
         if not ref:
             return
         log.info("%s found no bed: sleeps on a bedroll", self._seen_alive.get(ref, ref))
-        self._dialogue.note(ref, "There was no bed here, so you rolled out your bedroll on the ground and lay "
-                                 "down on it.")
+        whose = f"{self._player_name}'s bedroll (you have none of your own)" if message.get("players") else "your bedroll"
+        self._dialogue.note(ref, f"There was no bed here, so you rolled out {whose} on the ground and lay down "
+                                 "on it.")
+
+    def _on_no_bedroll(self, message: dict) -> None:
+        """Told to sleep with no bed around and no bedroll to roll out: the NPC sat down to rest instead."""
+        ref = message.get("ref_id")
+        if not ref:
+            return
+        log.info("%s found no bed and has no bedroll: rests sitting", self._seen_alive.get(ref, ref))
+        if self._actions is not None:
+            self._actions.asleep.pop(ref, None)  # not in bed: nobody to wake later
+        self._dialogue.note(ref, "There was no bed here and you have no bedroll, so you couldn't lie down: you sat "
+                                 "down to rest instead. A bedroll is made at a workbench from hides; someone who "
+                                 "knows how could teach it.")
 
     def _on_lead_done(self, message: dict) -> None:
         """An NPC who led the player somewhere got there: they follow the player from now on."""
@@ -1204,6 +1224,15 @@ class GameSession:
                 actor["by_fire"] = True
             if key in self._actions.woke:
                 actor["awake_hours"] = max(0.0, hours - self._actions.woke[key] - self._actions.fire_rest(key, hours))
+
+    @staticmethod
+    def _teachable(context, player: dict | None) -> list[str]:
+        """The recipes this NPC knows and could teach the player now: the game has them (the player's report
+        carries "recipes", FNVAI_Camping.esp), and the player doesn't know them yet."""
+        player = player or {}
+        if "recipes" not in player:
+            return []
+        return [r for r in context.teaches if r not in (player.get("recipes") or [])]
 
     @staticmethod
     def _fire_near(player: dict | None) -> bool:

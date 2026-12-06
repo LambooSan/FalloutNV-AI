@@ -132,7 +132,7 @@ An actor (`npc`, `nearby[]`) carries `ref_id`, `base_key`, `name`, `kind`, `dist
 | indexes of the game's files, voice references | `companion/cache/*.json`, `cache/voices/` | built from the game, rebuilt if missing |
 | NPCs' own lines from the game | `companion/cache/line_book.json` | every dialogue line tied to one NPC, with its quest conditions ([lines.py](companion/fnvai/lines.py)); the game's text, kept only on the companion's computer |
 | who follows / waits / sleeps | the game's save (the plugin's serialization) | the world's; the companion only mirrors it |
-| bedrolls companions rolled out where no bed was (NPC, bedroll ref) | the game's save (record `BROL`) | rolled up (removed) once the NPC is off the sleep package |
+| bedrolls rolled out: by companions where no bed was, by the player dropping theirs (NPC or 0x14, bedroll ref, whose item it was; NPC 0: one rolled up while its cell was unloaded, removed once it is back) | the game's save (record `BROL`) | rolled up (removed, the item given back) once the NPC is off the sleep package, or the player is ~2000 units away |
 | campfires companions lit (ref, game hour lit) | the game's save (the plugin's serialization, record `CAMP`) | burn out and are removed after 10 game hours; who rests by one (`Actions.by_fire`) is the companion's timing, like `asleep` |
 | settings | `companion/config.yaml`, `keys.yaml`, `plugin/dist/FNVAI.ini` | not committed |
 

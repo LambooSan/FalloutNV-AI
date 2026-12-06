@@ -18,6 +18,7 @@ NVDLC02Daniel:
   speech: Gentle, urgent, a preacher who is afraid of the war he sees coming.
 
 NVDLC02FollowsChalk:
+  teaches: [bedroll]
   region: zion
   bio: >-
     You are Follows-Chalk of the Dead Horses. You scout {Zion} and you are curious about the world

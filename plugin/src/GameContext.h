@@ -73,13 +73,12 @@ namespace fnvai
 	// reported with every actor as "escort", the game's own word on it (see ARCHITECTURE.md).
 	using EscortLookup = const char* (*)(UInt32 refId);
 	void SetEscortLookup(EscortLookup lookup);
-	// How far the player is from the nearest campfire a companion lit (the plugin's own, still burning):
-	// DescribePlayer's "campfire" (units; null: none around). Without a lookup the key is left out, which
-	// tells the companion this plugin can't light one.
-	using CampfireLookup = float (*)();
+	// What the camp adds to each actor DescribeActor reports (main.cpp: for the player, the nearest
+	// campfire and the recipes they know; for anyone, the bedrolls they carry).
+	using ActorExtras = void (*)(TESObjectREFR* ref, json& actor);
+	void SetActorExtras(ActorExtras extras);
 	// GetSleeping on an actor: 0 awake, 1 about to sleep, 2 getting into bed, 3 asleep, 4 getting up; -1 unknown.
 	int SleepState(TESObjectREFR* ref);
-	void SetCampfireLookup(CampfireLookup lookup);
 	void SetStateConditions(ConditionEval currentAIProcedure, ConditionEval healthPercentage,
 		ConditionEval sleeping);
 	std::vector<TESFaction*> FactionsOf(TESObjectREFR* ref);
@@ -97,6 +96,8 @@ namespace fnvai
 	// Wrangler") and map markers in the player's cell and the cells around it. ref_id, name, kind
 	// ("door"/"marker"), distance. One entry per name: the nearest.
 	json NearbyPlaces(float maxDistance, UInt32 maxCount);
+	// The nearest reference to the player made from `baseId` (not deleted or disabled), within maxDistance.
+	TESObjectREFR* NearestOfBase(UInt32 baseId, float maxDistance);
 	// A place from NearbyPlaces by its ref ID (it may be in a cell not loaded), or null.
 	TESObjectREFR* PlaceRef(UInt32 refId);
 

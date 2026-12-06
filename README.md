@@ -33,6 +33,7 @@ Who owns which data (the game owns the world, the companion NPCs' minds, each pl
 - **Memory.** Each NPC remembers its recent lines with you and keeps older ones as a short gist, per player character, across restarts. Loading an earlier save forgets what happened after it.
 - **Rumours.** Threats, deals, crimes and favours spread on the game's clock to the witnesses' factions and people in the same area; big fights become known across the Mojave.
 - **The world as the game sees it.** NPCs know your reputation and crimes against their factions, which of your quests they have a part in, how you look (wounds, rads, a limp; companions notice thirst, hunger and chems and may patch you up), and how a fight is going for them.
+- **Camping.** A tired companion may suggest making camp: they light a campfire you can cook on and sit by it, and an hour by the fire takes off half an hour of tiredness. Told to sleep where there is no bed, they roll out a bedroll. With the optional `FNVAI_Camping.esp` (enable it in the load order) the bedroll is an item made at a workbench (Survival 30, hides, a leather belt, duct tape), from a recipe hunters and scouts can teach you (Sunny Smiles, Mojave hunters, Follows-Chalk). Drop yours from the inventory to roll it out and sleep on it; once you move on, it rolls up and is back in your pack. A companion without one of their own uses yours, or sits down to rest. In co-op the friends' games show the host's campfires and bedrolls.
 - **Voices** (`tts.engine`):
   - `xtts` / `xtts_server`: XTTS-v2 cloning the game's own voice acting (Coqui Public Model License, non-commercial; opt in with `tts.accept_coqui_license`);
   - `qwen` / `qwen_server`: Qwen3-TTS, livelier clones from one game line and its words, inside the companion or via the QwenTTS Adapter;
@@ -68,7 +69,7 @@ xNVSE 6.4.8 sources go in `plugin/external/xNVSE`:
 git clone --depth 1 --branch 6.4.8 https://github.com/xNVSE/NVSE.git plugin/external/xNVSE
 cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A Win32 -DFNV_DIR="D:/Game/FNVEE"
 cmake --build plugin/build --config Release
-cmake --install plugin/build --config Release   # copies FNVAI.dll (+ FNVAI.ini on first install) into Data\NVSE\Plugins
+cmake --install plugin/build --config Release   # copies FNVAI.dll (+ FNVAI.ini on first install) into Data\NVSE\Plugins, FNVAI_Camping.esp into Data
 ```
 
 `FNV_DIR` is the game folder (default `D:/Game/FNVEE`). The plugin's settings (push-to-talk key, port, scan radius, code page) are in [FNVAI.ini](plugin/dist/FNVAI.ini). Set `CodePage=1252` for English/Western localizations (`1251` is for Cyrillic).
@@ -224,6 +225,7 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
 - **Память.** Каждый NPC помнит недавние реплики с вами, а старые хранит как короткую выжимку — для каждого персонажа игрока отдельно и между перезапусками. Загрузка более раннего сохранения стирает то, что было после него.
 - **Слухи.** Угрозы, сделки, преступления и услуги расходятся по игровому времени: к фракциям свидетелей и людям в той же местности; о крупных побоищах узнаёт всё Мохаве.
 - **Мир глазами игры.** NPC знают вашу репутацию и преступления против их фракций, в каких ваших квестах они участвуют, как вы выглядите (раны, радиация, хромота; спутники замечают жажду, голод и химию и могут подлечить), и каково им самим в бою.
+- **Привалы.** Уставший спутник может предложить разбить лагерь: разводит костёр, на котором можно готовить, и садится к нему; час у огня снимает полчаса усталости. Если велеть ему спать там, где нет кровати, он раскладывает спальник. С необязательным `FNVAI_Camping.esp` (включите его в порядке загрузки) спальный мешок — предмет, который делают на верстаке (Выживание 30, шкуры, кожаный ремень, изолента) по рецепту, которому учат охотники и разведчики (Санни Смайлс, охотники Мохаве, Следующий-за-Мелом). Выбросьте свой из инвентаря, и он расстелется, чтобы на нём спать; когда уйдёте, свернётся и вернётся в рюкзак. Спутник без своего берёт ваш или садится отдохнуть. В ко-опе друзья видят костры и спальники хоста.
 - **Голоса** (`tts.engine`):
   - `xtts` / `xtts_server` — XTTS-v2 клонирует озвучку самой игры (Coqui Public Model License, только некоммерческое использование; включается через `tts.accept_coqui_license`);
   - `qwen` / `qwen_server` — Qwen3-TTS, более живые клоны по одной реплике из игры и её тексту, внутри компаньона или через QwenTTS Adapter;
@@ -259,7 +261,7 @@ XTTS-v2 weights are under the Coqui Public Model License and Silero models under
 git clone --depth 1 --branch 6.4.8 https://github.com/xNVSE/NVSE.git plugin/external/xNVSE
 cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A Win32 -DFNV_DIR="D:/Game/FNVEE"
 cmake --build plugin/build --config Release
-cmake --install plugin/build --config Release   # копирует FNVAI.dll (+ FNVAI.ini при первой установке) в Data\NVSE\Plugins
+cmake --install plugin/build --config Release   # копирует FNVAI.dll (+ FNVAI.ini при первой установке) в Data\NVSE\Plugins, FNVAI_Camping.esp в Data
 ```
 
 `FNV_DIR` — папка игры (по умолчанию `D:/Game/FNVEE`). Настройки плагина (клавиша рации, порт, радиус сканирования, кодовая страница) — в [FNVAI.ini](plugin/dist/FNVAI.ini). Для русской локализации `CodePage=1251`, для английской и западных — `1252`.

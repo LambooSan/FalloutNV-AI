@@ -437,6 +437,7 @@ namespace
 	struct Bedroll
 	{
 		UInt32 ref = 0;
+		UInt32 owner = 0;  // whose bedroll item it was (FNVAI_Camping.esp), to give back; 0: the game's own
 		Spot spot;
 	};
 	// A friend's copy of a campfire or bedroll in the host's game.
@@ -449,7 +450,9 @@ namespace
 	};
 
 	std::vector<Campfire> g_campfires;
-	std::unordered_map<UInt32, Bedroll> g_bedrolls;    // NPC ref -> the bedroll they rolled out
+	std::unordered_map<UInt32, Bedroll> g_bedrolls;    // NPC ref (0x14: the player) -> the bedroll they rolled out
+	int g_playerBedrollsHeld = -1;  // how many the player carried at the last look; -1: not counted yet
+	std::vector<Bedroll> g_strayBedrolls;  // rolled up while their cell was unloaded: removed once it is back
 	std::unordered_map<UInt32, ULONGLONG> g_wantsBed;  // NPC ref -> when told to sleep, until they find a bed
 	std::unordered_map<UInt32, Mirror> g_mirrors;      // the host's ref -> our copy of it
 	ULONGLONG g_campfiresCheckedAt = 0;
@@ -460,7 +463,30 @@ namespace
 	Script* g_placeAtFeet = nullptr;
 	Script* g_placeAt = nullptr;
 	Script* g_putOut = nullptr;
+	Script* g_hasNote = nullptr;
 	bool g_campScriptsTried = false;
+
+	// FNVAI_Camping.esp (companion/tools/build_camping_esp.py), if the player installed it: the bedroll as
+	// an item to make (a recipe hunters teach) and carry. Without it a bedroll comes from nowhere.
+	constexpr const char* kCampingEsp = "FNVAI_Camping.esp";
+	constexpr UInt32 kBedrollItemId = 0x800;  // MISC FNVAICampBedroll
+	constexpr UInt32 kBedrollNoteId = 0x801;  // NOTE FNVAICampRecipeBedrollNote
+
+	TESForm* CampingForm(UInt32 id, UInt8 type)
+	{
+		TESForm* form = fnvai::FormByKey({{"mod", kCampingEsp}, {"id", id}});
+		return form && form->typeID == type ? form : nullptr;
+	}
+
+	TESForm* BedrollItem()
+	{
+		return CampingForm(kBedrollItemId, kFormType_TESObjectMISC);
+	}
+
+	TESForm* BedrollNote()
+	{
+		return CampingForm(kBedrollNoteId, kFormType_BGSNote);
+	}
 
 	double GameHoursNow()
 	{
@@ -507,10 +533,29 @@ namespace
 				"  Disable\n"
 				"  MarkForDelete\n"
 				"End\n");
+			g_hasNote = g_script->CompileScript(
+				"ref rNote\n"
+				"Begin Function {rNote}\n"
+				"  if GetHasNote rNote\n"
+				"    SetFunctionValue 1\n"
+				"  else\n"
+				"    SetFunctionValue 0\n"
+				"  endif\n"
+				"End\n");
 			if (!g_placeInFront || !g_placeAtFeet || !g_placeAt || !g_putOut)
 				_ERROR("camp scripts could not be compiled: companions can't light fires or roll out bedrolls");
+			if (!g_hasNote)
+				_ERROR("GetHasNote script could not be compiled: the recipes the player knows aren't reported");
 		}
 		return g_placeInFront && g_placeAtFeet && g_placeAt && g_putOut;
+	}
+
+	bool PlayerHasNote(TESForm* note)
+	{
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		NVSEArrayVarInterface::Element result;
+		return note && player && (CampScripts(), g_hasNote)
+			&& g_script->CallFunction(g_hasNote, player, nullptr, &result, 1, note) && result.GetNumber() != 0;
 	}
 
 	UInt32 FloatArg(float f)
@@ -561,13 +606,15 @@ namespace
 		return ref->baseForm && ref->baseForm->refID == baseId && !ref->IsDeleted() ? ref : nullptr;
 	}
 
-	void TakeAway(UInt32 refId, UInt32 baseId)
+	// False if it isn't in memory now (its cell unloaded), so it is still there.
+	bool TakeAway(UInt32 refId, UInt32 baseId)
 	{
-		if (TESObjectREFR* ref = PlacedRef(refId, baseId); ref && CampScripts())
-		{
-			g_script->CallFunctionAlt(g_putOut, ref, 0);
-			_MESSAGE("camp: %08X taken away", refId);
-		}
+		TESObjectREFR* ref = PlacedRef(refId, baseId);
+		if (!ref || !CampScripts())
+			return false;
+		g_script->CallFunctionAlt(g_putOut, ref, 0);
+		_MESSAGE("camp: %08X taken away", refId);
+		return true;
 	}
 
 	// `baseId` (of `baseType`) placed by `by`: a step in front of them, or right at their feet; null if not.
@@ -616,6 +663,33 @@ namespace
 		if (!player || !NearestCampfire(player, distance) || distance > kCampfireReported)
 			return -1.0f;
 		return distance;
+	}
+
+	// What the companion hears of the camp with each actor: for the player the nearest campfire ("campfire":
+	// how far, or null; the key itself says this plugin can light one) and, with FNVAI_Camping.esp, the
+	// recipes they know ("recipes"); for anyone the bedrolls they carry ("bedrolls").
+	void CampExtras(TESObjectREFR* ref, fnvai::json& actor)
+	{
+		const bool isPlayer = ref == PlayerCharacter::GetSingleton();
+		TESForm* item = BedrollItem();
+		if (isPlayer)
+		{
+			const float distance = CampfireNearPlayer();
+			actor["campfire"] = distance < 0 ? fnvai::json(nullptr) : fnvai::json(distance);
+			if (item)
+			{
+				fnvai::json recipes = fnvai::json::array();
+				if (PlayerHasNote(BedrollNote()))
+					recipes.push_back("bedroll");
+				actor["recipes"] = std::move(recipes);
+			}
+		}
+		if (item)
+		{
+			const int carried = fnvai::ItemCount(ref, item->refID);
+			if (carried > 0 || isPlayer)
+				actor["bedrolls"] = carried;
+		}
 	}
 
 	// "" when lit, else why not (the companion's words for it).
@@ -689,6 +763,8 @@ namespace
 			objects.push_back(SpotJson(fire.ref, kCampfireBaseId, fire.spot));
 		for (const auto& [npc, bedroll] : g_bedrolls)
 			objects.push_back(SpotJson(bedroll.ref, kBedrollBaseId, bedroll.spot));
+		for (const Bedroll& stray : g_strayBedrolls)
+			objects.push_back(SpotJson(stray.ref, kBedrollBaseId, stray.spot));
 		g_bridge.Send({{"type", "camp"}, {"objects", std::move(objects)}});
 	}
 
@@ -807,7 +883,16 @@ namespace
 		{
 			g_serialization->WriteRecordData(&npc, sizeof(npc));
 			g_serialization->WriteRecordData(&bedroll.ref, sizeof(bedroll.ref));
+			g_serialization->WriteRecordData(&bedroll.owner, sizeof(bedroll.owner));
 			WriteSpot(bedroll.spot);
+		}
+		for (const Bedroll& stray : g_strayBedrolls)
+		{
+			const UInt32 nobody = 0;
+			g_serialization->WriteRecordData(&nobody, sizeof(nobody));
+			g_serialization->WriteRecordData(&stray.ref, sizeof(stray.ref));
+			g_serialization->WriteRecordData(&stray.owner, sizeof(stray.owner));
+			WriteSpot(stray.spot);
 		}
 		g_serialization->OpenRecord(kMirrorsRecord, 1);
 		for (const auto& [host, mirror] : g_mirrors)
@@ -825,8 +910,10 @@ namespace
 	{
 		g_campfires.clear();
 		g_bedrolls.clear();
+		g_strayBedrolls.clear();
 		g_wantsBed.clear();
 		g_mirrors.clear();
+		g_playerBedrollsHeld = -1;  // a loaded save carries its own count: not a drop
 		g_campChanged = true;
 	}
 
@@ -848,15 +935,18 @@ namespace
 		}
 		else if (type == kBedrollsRecord)
 		{
-			constexpr UInt32 kEntry = 2 * sizeof(UInt32) + kSpotSize;
+			constexpr UInt32 kEntry = 3 * sizeof(UInt32) + kSpotSize;
 			for (UInt32 read = 0; read + kEntry <= length; read += kEntry)
 			{
 				const UInt32 npc = ReadRef();
 				Bedroll bedroll;
 				bedroll.ref = ReadRef();
+				bedroll.owner = ReadRef();
 				bedroll.spot = ReadSpot();
 				if (npc && bedroll.ref)
 					g_bedrolls[npc] = bedroll;
+				else if (bedroll.ref)
+					g_strayBedrolls.push_back(bedroll);
 			}
 		}
 		else if (type == kMirrorsRecord)
@@ -1326,6 +1416,32 @@ namespace
 	constexpr ULONGLONG kBedrollCheckMs = 1000;
 	ULONGLONG g_bedrollsCheckedAt = 0;
 
+	// The bedroll item back to whoever it was taken from (the NPC, or the player if it was theirs or the
+	// NPC is gone), when it is rolled up.
+	void GiveBedrollBack(const Bedroll& bedroll)
+	{
+		TESForm* item = bedroll.owner ? BedrollItem() : nullptr;
+		if (!item)
+			return;
+		TESObjectREFR* player = PlayerCharacter::GetSingleton();
+		TESObjectREFR* owner = bedroll.owner == kPlayerRef ? player : fnvai::LivingActor(bedroll.owner);
+		if (!owner)
+			owner = player;
+		char line[48];
+		sprintf_s(line, "AddItem %08X 1 1", item->refID);
+		if (owner)
+			Run(line, owner);
+	}
+
+	void RollUpBedroll(UInt32 npc, const Bedroll& bedroll)
+	{
+		GiveBedrollBack(bedroll);
+		if (!TakeAway(bedroll.ref, kBedrollBaseId))
+			g_strayBedrolls.push_back({bedroll.ref, 0, bedroll.spot});  // the item is back already
+		g_campChanged = true;
+		_MESSAGE("%08X rolled up their bedroll", npc);
+	}
+
 	void RollOutBedroll(TESObjectREFR* npc)
 	{
 		const auto had = g_bedrolls.find(npc->refID);
@@ -1334,8 +1450,29 @@ namespace
 			if (TESObjectREFR* old = PlacedRef(had->second.ref, kBedrollBaseId); old && SameSpace(npc, old)
 				&& GetDistance3D(npc, old) < 200.0f)
 				return;  // theirs lies right here already
-			TakeAway(had->second.ref, kBedrollBaseId);
+			RollUpBedroll(had->first, had->second);
 			g_bedrolls.erase(had);
+		}
+		// With FNVAI_Camping.esp a bedroll is something made and carried: their own, or else the player's.
+		UInt32 owner = 0;
+		TESForm* item = BedrollItem();
+		if (item)
+		{
+			TESObjectREFR* player = PlayerCharacter::GetSingleton();
+			if (fnvai::ItemCount(npc, item->refID) > 0)
+				owner = npc->refID;
+			else if (player && fnvai::ItemCount(player, item->refID) > 0)
+				owner = kPlayerRef;
+			if (!owner)
+			{
+				// Nothing to sleep on: they sit down where they are and rest instead.
+				_MESSAGE("%08X found no bed and has no bedroll: rests sitting instead", npc->refID);
+				Escort(npc->refID, kStayHerePackageId);
+				Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
+				Run("EvaluatePackage", npc);
+				g_bridge.Send({{"type", "no_bedroll"}, {"ref_id", npc->refID}});
+				return;
+			}
 		}
 		TESObjectREFR* bedroll = PlaceBy(npc, kBedrollBaseId, kFormType_TESFurniture, true);
 		if (!bedroll)
@@ -1343,17 +1480,79 @@ namespace
 			_WARNING("%08X couldn't roll out a bedroll", npc->refID);
 			return;
 		}
-		g_bedrolls[npc->refID] = {bedroll->refID, SpotOf(bedroll)};
+		if (owner)
+		{
+			char line[48];
+			sprintf_s(line, "RemoveItem %08X 1 1", item->refID);
+			Run(line, owner == kPlayerRef ? PlayerCharacter::GetSingleton() : npc);
+		}
+		g_bedrolls[npc->refID] = {bedroll->refID, owner, SpotOf(bedroll)};
 		g_campChanged = true;
 		_MESSAGE("%08X found no bed: rolled out bedroll %08X", npc->refID, bedroll->refID);
 		Run("EvaluatePackage", npc);
-		g_bridge.Send({{"type", "bedroll_laid"}, {"ref_id", npc->refID}});
+		g_bridge.Send({{"type", "bedroll_laid"}, {"ref_id", npc->refID}, {"players", owner == kPlayerRef}});
+	}
+
+	// The player's own bedroll (FNVAI_Camping.esp): dropped from the inventory, it is rolled out right
+	// there, to sleep on like any bed (activate it). Once the player has gone on, it is rolled up and back
+	// in their inventory.
+	constexpr float kPlayerBedrollReach = 2000.0f;  // ~28 m
+	constexpr float kDroppedNear = 600.0f;
+	constexpr ULONGLONG kPlayerBedrollCheckMs = 500;
+	ULONGLONG g_playerBedrollCheckedAt = 0;
+
+	void LayPlayerBedroll(PlayerCharacter* player, TESObjectREFR* dropped, TESForm* item)
+	{
+		const auto had = g_bedrolls.find(kPlayerRef);
+		if (had != g_bedrolls.end())
+		{
+			RollUpBedroll(kPlayerRef, had->second);  // one at a time: the old one comes back first
+			g_bedrolls.erase(had);
+		}
+		TESObjectREFR* bedroll = PlaceBy(player, kBedrollBaseId, kFormType_TESFurniture, true);
+		if (!bedroll)
+			return;  // the dropped one stays on the ground, to pick up
+		TakeAway(dropped->refID, item->refID);
+		g_bedrolls[kPlayerRef] = {bedroll->refID, kPlayerRef, SpotOf(bedroll)};
+		g_campChanged = true;
+		_MESSAGE("the player rolled out their bedroll %08X", bedroll->refID);
+	}
+
+	void WatchPlayerBedroll()
+	{
+		const ULONGLONG now = GetTickCount64();
+		if (now - g_playerBedrollCheckedAt < kPlayerBedrollCheckMs)
+			return;
+		g_playerBedrollCheckedAt = now;
+		TESForm* item = BedrollItem();
+		PlayerCharacter* player = PlayerCharacter::GetSingleton();
+		if (!item || !player || !player->parentCell)
+			return;
+		const int held = fnvai::ItemCount(player, item->refID);
+		const bool fewer = g_playerBedrollsHeld >= 0 && held < g_playerBedrollsHeld;
+		g_playerBedrollsHeld = held;
+		// Fewer with no container or trade screen open: dropped (handed over is not dropped).
+		if (fewer && !InterfaceManager::IsMenuVisible(kMenuType_Container)
+			&& !InterfaceManager::IsMenuVisible(kMenuType_Barter))
+		{
+			if (TESObjectREFR* dropped = fnvai::NearestOfBase(item->refID, kDroppedNear))
+				LayPlayerBedroll(player, dropped, item);
+		}
+		const auto laid = g_bedrolls.find(kPlayerRef);
+		if (laid != g_bedrolls.end() && DistanceTo(player, laid->second.spot) > kPlayerBedrollReach)
+		{
+			RollUpBedroll(kPlayerRef, laid->second);
+			g_bedrolls.erase(laid);
+			g_playerBedrollsHeld = -1;  // the one given back is not a new drop either way
+		}
 	}
 
 	void TendBedrolls()
 	{
+		WatchPlayerBedroll();
 		const ULONGLONG now = GetTickCount64();
-		if ((g_wantsBed.empty() && g_bedrolls.empty()) || now - g_bedrollsCheckedAt < kBedrollCheckMs)
+		if ((g_wantsBed.empty() && g_bedrolls.empty() && g_strayBedrolls.empty())
+			|| now - g_bedrollsCheckedAt < kBedrollCheckMs)
 			return;
 		g_bedrollsCheckedAt = now;
 		auto sleeping = [](UInt32 npc) {
@@ -1376,16 +1575,19 @@ namespace
 		}
 		for (auto it = g_bedrolls.begin(); it != g_bedrolls.end();)
 		{
-			if (sleeping(it->first) && fnvai::LivingActor(it->first))
+			if (it->first == kPlayerRef || (sleeping(it->first) && fnvai::LivingActor(it->first)))
 			{
 				++it;
 				continue;
 			}
-			TakeAway(it->second.ref, kBedrollBaseId);
-			_MESSAGE("%08X rolled up their bedroll", it->first);
+			RollUpBedroll(it->first, it->second);
 			it = g_bedrolls.erase(it);
-			g_campChanged = true;
 		}
+		const size_t strays = g_strayBedrolls.size();
+		g_strayBedrolls.erase(std::remove_if(g_strayBedrolls.begin(), g_strayBedrolls.end(),
+			[](const Bedroll& stray) { return TakeAway(stray.ref, kBedrollBaseId); }), g_strayBedrolls.end());
+		if (g_strayBedrolls.size() != strays)
+			g_campChanged = true;
 	}
 
 	// --- Waking sleepers ------------------------------------------------------------------------
@@ -1611,6 +1813,18 @@ namespace
 			Escort(npc->refID, kStayHerePackageId);
 			Run((std::string("AddScriptPackage ") + kStayHerePackage).c_str(), npc);
 			return ReportAction(message, Run("EvaluatePackage", npc));
+		}
+		else if (action == "teach_bedroll")
+		{
+			// The recipe into the player's Pip-Boy: with it they can make a bedroll at a workbench.
+			TESForm* note = BedrollNote();
+			if (!note)
+				return ReportAction(message, false, "no_camping_esp");
+			if (PlayerHasNote(note))
+				return ReportAction(message, false, "already_known");
+			char line[48];
+			sprintf_s(line, "AddNote %08X", note->refID);
+			return ReportAction(message, Run(line, player));
 		}
 		else if (action == "rest_up")
 		{
@@ -2273,7 +2487,7 @@ bool NVSEPlugin_Load(NVSEInterface* nvse)
 	};
 	g_isKeyPressed = evalOf("IsKeyPressed");
 	fnvai::SetEscortLookup(EscortOf);
-	fnvai::SetCampfireLookup(CampfireNearPlayer);
+	fnvai::SetActorExtras(CampExtras);
 	fnvai::SetQuestConditions(evalOf("GetStageDone"), evalOf("GetQuestCompleted"), evalOf("GetQuestRunning"),
 		evalOf("GetStage"));
 	fnvai::SetActorConditions(evalOf("GetDead"), evalOf("GetLOS"), evalOf("IsInCombat"), evalOf("GetItemCount"),

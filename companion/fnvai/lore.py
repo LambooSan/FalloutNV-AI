@@ -60,6 +60,13 @@ def parse_quest_states(raw: list | None) -> QuestStates:
     return states
 
 
+# Camping recipes an NPC may teach (lore `teaches:`), each in FNVAI_Camping.esp, and what it is, for the NPC.
+TEACHABLE = {
+    "bedroll": "a bedroll, made at a workbench from two tanned gecko hides (or three coyote hides), a leather "
+               "belt and duct tape",
+}
+
+
 @dataclass(frozen=True)
 class Good:
     """Something an NPC can hand over or sell (lore `goods:`), resolved against the game's files."""
@@ -89,6 +96,7 @@ class NpcContext:
     speech: str = ""
     mute: bool = False  # animals and other creatures that cannot talk
     merchant: bool = False  # may open the barter menu
+    teaches: list[str] = field(default_factory=list)  # camping recipes they can teach (lore `teaches:`)
     goods: list[Good] = field(default_factory=list)
     actions: list[CustomAction] = field(default_factory=list)  # lore/actions.yaml ones this NPC offers
     faction_lines: list[str] = field(default_factory=list)
@@ -269,6 +277,7 @@ class Lore:
             speech=" ".join(self._texts(entry.get("speech"), quests)),
             mute=mute,
             merchant=bool(entry.get("merchant", False)),
+            teaches=[str(r) for r in entry.get("teaches") or [] if str(r) in TEACHABLE],
             goods=self._goods(entry.get("goods")),
             actions=self._custom_actions(edid),
             faction_lines=[self.resolve(line) for line in factions],
